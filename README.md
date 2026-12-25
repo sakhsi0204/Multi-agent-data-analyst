@@ -99,7 +99,7 @@ An agent that adds nothing in the [ablation study](#ablations) is removed.
 | API | FastAPI 0.168, Pydantic 2.14, Uvicorn 0.58, sse-starlette 4.0 |
 | SQL safety | sqlglot 30 |
 | Databases | PostgreSQL 18 (app and samples), SQLite (uploads and BIRD) |
-| Database access | psycopg 3.3, SQLAlchemy 2.1, Alembic 1.20 migrations |
+| Database access | psycopg 3.3 with plain SQL; Alembic 1.20 for migrations |
 | Frontend | React 19, Vite 8, Recharts 3, built with Node.js 24 (LTS) |
 | Testing | pytest 9, Testcontainers 4, FastAPI test client, Vitest 5 |
 | Code checks | Ruff 0.17, TypeScript strict mode |
@@ -155,6 +155,7 @@ multi-agent-data-analyst/
 ├── docker-compose.yml     # app and PostgreSQL
 ├── Dockerfile
 ├── render.yaml            # settings of the live demo on Render
+├── alembic.ini            # for the alembic command, used to add migrations
 ├── pyproject.toml, uv.lock
 ├── .env.example
 ├── LICENSE
@@ -174,15 +175,17 @@ The benchmark is **BIRD Mini-Dev, SQLite version, 2026 release**: 500 questions 
 | Challenging | 460 |
 
 - **Questions:** from [BIRD's dataset](https://huggingface.co/datasets/birdsql/bird_mini_dev), pinned to commit `5b256b5`, so every run uses the same questions. The 2025 release had mostly easier questions, so scores on the two can't be compared.
-- **Databases:** from [BIRD's official package](https://bird-bench.oss-cn-beijing.aliyuncs.com/minidev.zip), 0.8 GB zipped. The 11 SQLite files take about 1.5 GB.
+- **Databases:** from [BIRD's official package](https://bird-bench.oss-cn-beijing.aliyuncs.com/minidev.zip), pinned by its ETag. `download_bird.py` reads only the parts it needs from the 0.8 GB zip: about 350 MB for all 11 databases, which take 1.5 GB on disk.
 - **Evidence hints:** BIRD gives a short hint with 365 of the 500 questions. The hints are used, as in the official setup.
-- Nothing from BIRD's databases is committed; `scripts/download_bird.py` downloads them into `data/`.
+- **In PostgreSQL:** `load_demo.py` copies the three sample databases with their original table and column names (126 of them contain capitals, spaces or symbols, so SQL must quote them). SQLite doesn't enforce column types, so the types are chosen from the values. BIRD's column descriptions become PostgreSQL comments.
+- **Broken links:** 779 references in the Formula 1 data point to races that don't exist. Those foreign keys are added as `NOT VALID`: the rows stay as they are, and the agents still see how the tables join.
+- Nothing from BIRD's databases is committed; they are downloaded into `data/`.
 
 ---
 
 ## Data Model
 
-Times are stored in UTC, durations as whole milliseconds and token counts as integers. Accuracy is stored as a count of correct answers, never as a rounded percentage. IDs are random and can't be guessed: `r_` for runs and `u_` for uploads, followed by 32 hexadecimal characters.
+Times are stored in UTC, durations as whole milliseconds and token counts as integers. Accuracy is stored as a count of correct answers, never as a rounded percentage. IDs are random and can't be guessed: `r_` for runs, `u_` for uploads and `e_` for evaluation runs, followed by 32 hexadecimal characters.
 
 ### Where data lives
 
@@ -201,9 +204,13 @@ Times are stored in UTC, durations as whole milliseconds and token counts as int
 | `run_steps` | run_id + step (unique), agent, input_summary, output_summary, sql, error, tokens, ms, created_at | One row per agent step; feeds the event stream and the attempt history |
 | `uploads` | id, session_id, name, file_path, size_bytes, created_at, expires_at | One row per uploaded CSV |
 | `feedback` | id, run_id (unique), correct (yes/no), note, question, final_sql, created_at | One verdict per run. Question and SQL are copied, so a wrong answer can be reviewed after its run is deleted |
-| `llm_cache` | prompt_hash + model + sample (unique), purpose (`demo`, `eval`), response (jsonb), tokens, ms, created_at | Stored model responses. The hash covers the prompt and all model settings |
+| `llm_cache` | prompt_hash + model + sample (unique; sample 0 is the demo, 1–3 are evaluation passes), purpose (`demo`, `eval`), response (jsonb), tokens, ms, created_at | Stored model responses. The hash covers the prompt and all model settings |
 | `eval_runs` | id, setup (`P`, `A`–`E`), dataset_commit, model, sample (1–3), git_commit, started_at, finished_at, correct_simple, correct_moderate, correct_challenging, median_tokens, median_calls, median_ms, limits_hit (jsonb) | One pass of a setup over the questions |
 | `eval_items` | eval_run_id + question_id (unique), first_sql, first_correct, predicted_sql, correct, attempts, unsafe_attempts, model_calls, tokens, ms | One row per question in a pass |
+
+**The database enforces some rules itself**, so a bug in the app can't quietly break them: a run has at most 4 attempts, a waiting run has a question, only a failed run has an error code, an upload lives at most 24 hours, and visitors never share a cached response with an evaluation.
+
+Migrations run each time the container starts, before the app does. A migration that has been pushed is never edited; changes go in a new one.
 
 LangGraph creates its own checkpoint tables; the run ID is the `thread_id`.
 
@@ -651,7 +658,7 @@ Work from top to bottom. A step is done when its "Done when" check passes. Every
 | # | Component | Done when | Status |
 |---|---|---|---|
 | 1 | Project setup: FastAPI app, settings, Docker Compose with PostgreSQL (both databases and the read-only user), Dockerfile, `.gitignore`, `.env.example`, CI with secret scan | `docker compose up` starts the app, and `/api/v1/health` reports that the app database is reachable | ✅ Done: 32 tests. Health answers within about 3 s even when the database is frozen; a test showed that it first took 13 s, because the database driver waits 10 s to cancel a query. The read-only user can switch its own read-only setting off, so the tests also prove that it lacks the rights to write |
-| 2 | App tables with Alembic; `download_bird.py` and `load_demo.py` | Migrations run on an empty database; the three sample databases have the same row counts in PostgreSQL as in SQLite | ⬜ To do |
+| 2 | App tables with Alembic; `download_bird.py` and `load_demo.py` | Migrations run on an empty database; the three sample databases have the same row counts in PostgreSQL as in SQLite | ✅ Done: 50 tests in total. All 533,812 rows in 26 tables match, and so do the number of values and of different values in each of the 214 columns. The app uses plain SQL, so the migrations are the only description of the tables |
 | 3 | Safety layer: rules 1–4, with the attack list | More than 100 attack queries are rejected in both dialects, and every correct BIRD query of the 500 is accepted | ⬜ To do |
 | 4 | Read-only connections, 10-second limit, 5 MB limit, schema reader, value search | Writes fail on real SQLite and PostgreSQL with the safety layer bypassed; a slow query is cancelled after 10 seconds | ⬜ To do |
 | 5 | Model client: Gemini, structured output, cache, throttle, retries, fake model | The same prompt twice makes one call; a simulated rate limit is retried 3 times and then gives `MODEL_UNAVAILABLE` | ⬜ To do |

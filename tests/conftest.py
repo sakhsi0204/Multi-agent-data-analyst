@@ -1,8 +1,10 @@
 import re
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from testcontainers.community.postgres import PostgresContainer
@@ -58,3 +60,13 @@ def no_settings_from_this_computer(monkeypatch: pytest.MonkeyPatch) -> None:
     example = (Path(__file__).parent.parent / ".env.example").read_text()
     for name in re.findall(r"^([A-Z_]+)=", example, re.MULTILINE):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def empty_database(postgres: Postgres) -> Iterator[str]:
+    """The address of a new, empty database."""
+    name = f"test_{uuid.uuid4().hex}"
+    with psycopg.connect(postgres.url("app"), autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {name}")
+        yield postgres.url(name)
+        admin.execute(f"DROP DATABASE {name} WITH (FORCE)")

@@ -18,5 +18,5 @@ USER analyst
 EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --start-interval=1s \
     CMD ["python", "-c", "import os, urllib.request as u; u.urlopen(f\"http://127.0.0.1:{os.environ.get('PORT', '8000')}/api/v1/health\", timeout=4)"]
-# Render sets PORT; exec lets the server receive the stop signal
-CMD ["sh", "-c", "exec uvicorn --factory analyst.main:create_app --host 0.0.0.0 --port ${PORT:-8000}"]
+# Migrations run first. Render sets PORT; exec lets the server receive the stop signal
+CMD ["sh", "-c", "python -m analyst.storage.migrate && exec uvicorn --factory analyst.main:create_app --host 0.0.0.0 --port ${PORT:-8000}"]

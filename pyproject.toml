@@ -5,10 +5,12 @@ description = "Ask a database a question in plain English; a team of agents writ
 readme = "README.md"
 requires-python = "==3.12.*"
 dependencies = [
+    "alembic>=1.20,<2",
     "fastapi>=0.168,<0.169",
     "psycopg[binary,pool]>=3.3,<4",
     "pydantic>=2.14,<3",
     "pydantic-settings>=2.16,<3",
+    "sqlalchemy>=2.1,<3",
     "uvicorn>=0.58,<0.59",
 ]
 
@@ -29,6 +31,7 @@ module-name = "analyst"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # lets tests import scripts/
 addopts = "--strict-markers"
 markers = ["docker: needs a running Docker, starts its own containers"]
 
