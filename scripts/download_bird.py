@@ -53,6 +53,7 @@ class Package:
     size: int
     etag: str
     folder: str
+    tables_file: str
 
 
 PACKAGE = Package(
@@ -60,6 +61,7 @@ PACKAGE = Package(
     size=800_943_648,
     etag='"7BEB6DAB11E65F0FDE563E644A1EA319"',
     folder="minidev/MINIDEV/dev_databases/",
+    tables_file="minidev/MINIDEV/dev_tables.json",
 )
 
 
@@ -146,6 +148,17 @@ def download_database(name: str, target: Path, package: Package = PACKAGE) -> in
     return new_files
 
 
+def download_table_list(target: Path, package: Package = PACKAGE) -> None:
+    """Download the names of all tables in all 11 databases, a small file."""
+    path = target / "dev_tables.json"
+    if path.exists():
+        return
+    with open_package(package) as archive:
+        data = archive.read(package.tables_file)
+    target.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
 def download_questions(target: Path) -> None:
     path = target / "mini_dev_sqlite.jsonl"
     if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == QUESTIONS_SHA256:
@@ -177,7 +190,8 @@ def main() -> None:
     names = parser.parse_args().databases
 
     download_questions(DATA)
-    print("questions: ready")
+    download_table_list(DATA)
+    print("questions and table names: ready")
     with ThreadPoolExecutor(max_workers=3) as executor:
         counts = executor.map(lambda name: download_database(name, DATA), names)
         for name, new_files in zip(names, counts, strict=True):

@@ -239,15 +239,15 @@ Each one needs an automated test that proves it.
 Model output is untrusted input. Each rule has tests that try to break it.
 
 1. **Parse, don't pattern-match.** Every query is parsed with sqlglot in the dialect of its database. A query that doesn't parse is rejected.
-2. **One statement, `SELECT` only.** Exactly one statement, and it must be a `SELECT` (or `WITH … SELECT`). `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `ATTACH`, `PRAGMA`, `COPY`, `SELECT … INTO` and `FOR UPDATE` are rejected anywhere in the tree. Functions must be on an allowed list, which leaves out those that read files, sleep, load extensions or change settings.
-3. **Allowed tables only.** Every table must belong to the selected database. System tables are rejected.
+2. **One statement, `SELECT` only.** Exactly one statement, and it must be a `SELECT` (or `WITH … SELECT`). `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `ATTACH`, `PRAGMA`, `COPY`, `SELECT … INTO` and `FOR UPDATE` are rejected anywhere in the tree. This works through a list of allowed syntax, functions and types, so anything unknown is refused too. The list leaves out functions that read files, sleep, load extensions, change settings or can fill the server's memory.
+3. **Allowed tables only.** Every table must belong to the selected database. System tables are rejected, also when a `WITH` query hides them behind the same name. In the SQL that runs, each table has its schema and exact name, so the database can't pick another one.
 4. **Row limit.** `LIMIT 1000` is added when missing and lowered when larger.
 5. **Time limit.** A query is cancelled after 10 seconds.
 6. **Read-only at the database too.** SQLite files are opened in read-only mode. PostgreSQL uses a user with only `SELECT` rights and `default_transaction_read_only` on. Rules 1–5 can fail; this one still blocks writes.
 7. **Data is not instructions.** Text from tables and CSVs is passed to agents inside marked data blocks, with each value cut to 200 characters.
 8. **No secrets in prompts.** Connection strings and keys never reach the model.
 
-The query that runs is generated from the checked syntax tree, not from the model's original text. Comments are dropped on the way.
+The query that runs is generated from the checked syntax tree, not from the model's original text, and is then checked once more. Comments are dropped on the way. A query has at most 10,000 characters.
 
 ### Business rules
 
@@ -526,7 +526,7 @@ All use the same model and the same 500 questions:
 ## Testing
 
 ```bash
-uv run pytest                      # everything except live model calls; needs Docker
+uv run pytest                      # everything except live model calls; needs Docker and the superhero database
 uv run pytest -m "not docker"      # fast tests only
 uv run pytest tests/attacks        # the attack queries
 uv run pytest -m smoke             # 25 benchmark questions with recorded responses
@@ -552,7 +552,7 @@ GitHub Actions runs all of these on each push and builds the Docker image, witho
 
 ## Results
 
-Nothing has been measured yet. Real numbers replace the dashes after they are measured, with the model, date and hardware, even when a target is missed.
+Only the attack queries have been measured so far. Real numbers replace the dashes after they are measured, with the model, date and hardware, even when a target is missed.
 
 ### Accuracy on BIRD Mini-Dev, 2026 release
 
@@ -594,7 +594,7 @@ Sources: [leaderboard](https://bird-bench.github.io/) and [baseline table](https
 
 | Measure | Setup | Target | Result |
 |---|---|---|---|
-| Attack queries rejected | 100+ queries, both dialects | All | — |
+| Attack queries rejected | 147 for PostgreSQL, 110 for SQLite | All | ✅ All, each by the expected rule |
 | Unsafe queries that reach a database | All tests and evaluation runs | 0 | — |
 | Unsafe-query rate | Setup E, 500 questions | Near 0 | — |
 | Rescue rate | Setup E, 500 questions | Measured, no target | — |
@@ -629,7 +629,7 @@ Three or four real examples are shown here and on the evaluation page once the a
 
 - **Why several agents?** One prompt can write SQL, but it can't show which part of the work helps. Separate agents can be switched off one by one and measured. The cost is more model calls per question.
 - **Why is the executor plain code?** Checking and running a query has exact rules. Code is free, fast and can't be talked out of them.
-- **Why two safety layers?** The parser gives a clear reason that the writer can act on, but a parser can have gaps. The read-only database user can't explain much, but still blocks a write. Together they cost one extra parse per query.
+- **Why two safety layers?** The parser gives a clear reason that the writer can act on, but a parser can have gaps. The read-only database user can't explain much, but still blocks a write. Together they cost a few milliseconds per query.
 - **Why cache model responses?** The free tier limits calls per day, so an evaluation has to survive being stopped. Setups also share identical calls. The cost is that a cache can hide randomness, so each consistency pass has its own responses.
 - **Why save checkpoints in PostgreSQL?** A user may take hours to answer a clarifying question, and the free server sleeps after 15 minutes. Memory would lose the run; the price is a few extra writes per step.
 - **Why server-sent events and not WebSockets?** Progress flows only from server to browser. Server-sent events are plain HTTP and reconnect by themselves.
@@ -659,7 +659,7 @@ Work from top to bottom. A step is done when its "Done when" check passes. Every
 |---|---|---|---|
 | 1 | Project setup: FastAPI app, settings, Docker Compose with PostgreSQL (both databases and the read-only user), Dockerfile, `.gitignore`, `.env.example`, CI with secret scan | `docker compose up` starts the app, and `/api/v1/health` reports that the app database is reachable | ✅ Done: 32 tests. Health answers within about 3 s even when the database is frozen; a test showed that it first took 13 s, because the database driver waits 10 s to cancel a query. The read-only user can switch its own read-only setting off, so the tests also prove that it lacks the rights to write |
 | 2 | App tables with Alembic; `download_bird.py` and `load_demo.py` | Migrations run on an empty database; the three sample databases have the same row counts in PostgreSQL as in SQLite | ✅ Done: 50 tests in total. All 533,812 rows in 26 tables match, and so do the number of values and of different values in each of the 214 columns. The app uses plain SQL, so the migrations are the only description of the tables |
-| 3 | Safety layer: rules 1–4, with the attack list | More than 100 attack queries are rejected in both dialects, and every correct BIRD query of the 500 is accepted | ⬜ To do |
+| 3 | Safety layer: rules 1–4, with the attack list | More than 100 attack queries are rejected in both dialects, and every correct BIRD query of the 500 is accepted | ✅ Done: 413 tests in total. BIRD's 500 correct PostgreSQL queries are accepted too. sqlglot can change a query when it writes it back, so the results were compared as well: all 500 SQLite queries return the same rows in the same order as before the check. About 235,000 randomly mutated queries found no way around the rules |
 | 4 | Read-only connections, 10-second limit, 5 MB limit, schema reader, value search | Writes fail on real SQLite and PostgreSQL with the safety layer bypassed; a slow query is cancelled after 10 seconds | ⬜ To do |
 | 5 | Model client: Gemini, structured output, cache, throttle, retries, fake model | The same prompt twice makes one call; a simulated rate limit is retried 3 times and then gives `MODEL_UNAVAILABLE` | ⬜ To do |
 | 6 | First graph: SQL writer and executor with the PostgreSQL checkpointer; runs and steps are saved | A real question on a sample database returns rows, and its steps are in `run_steps` | ⬜ To do |

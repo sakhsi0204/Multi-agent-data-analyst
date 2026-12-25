@@ -5,6 +5,7 @@ import re
 import threading
 import zipfile
 import zlib
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
 
@@ -12,7 +13,13 @@ import httpx2
 import pytest
 
 from scripts import download_bird
-from scripts.download_bird import Package, database_names, download_database, download_questions
+from scripts.download_bird import (
+    Package,
+    database_names,
+    download_database,
+    download_questions,
+    download_table_list,
+)
 
 CONTENT = bytes(range(256)) * 40
 
@@ -67,7 +74,8 @@ def package(tmp_path, server) -> Package:
         archive.writestr("dbs/one/../../escape.csv", "bad")
         archive.writestr("dbs/two/two.sqlite", CONTENT)
         archive.writestr("other/huge.sql", CONTENT)
-    return Package(f"{server.url}/package.zip", path.stat().st_size, '"v1"', "dbs/")
+        archive.writestr("tables.json", "[]")
+    return Package(f"{server.url}/package.zip", path.stat().st_size, '"v1"', "dbs/", "tables.json")
 
 
 def files(folder) -> set[str]:
@@ -114,7 +122,7 @@ def test_a_short_outage_is_retried_and_a_long_one_is_reported(tmp_path, package,
 
 
 def test_a_changed_package_is_refused(tmp_path, package) -> None:
-    changed = Package(package.url, package.size, '"v0"', package.folder)
+    changed = replace(package, etag='"v0"')
     with pytest.raises(SystemExit, match="no longer the version"):
         download_database("one", tmp_path / "out", changed)
 
@@ -131,3 +139,11 @@ def test_unknown_database_names_are_refused() -> None:
     assert database_names("superhero,toxicology") == ["superhero", "toxicology"]
     with pytest.raises(argparse.ArgumentTypeError, match="unknown: nope"):
         database_names("superhero,nope")
+
+
+def test_table_list_is_downloaded_once(tmp_path, package, server) -> None:
+    download_table_list(tmp_path / "out", package)
+    assert (tmp_path / "out/dev_tables.json").read_text() == "[]"
+    server.requests = 0
+    download_table_list(tmp_path / "out", package)
+    assert server.requests == 0

@@ -22,6 +22,12 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
+      # BIRD's questions, and its smallest database; nothing from BIRD is in this repository
+      - uses: actions/cache@v6
+        with:
+          path: data
+          key: bird-${{ hashFiles('scripts/download_bird.py') }}
+      - run: uv run python scripts/download_bird.py --databases superhero
       - run: uv run pytest
 
   image:
