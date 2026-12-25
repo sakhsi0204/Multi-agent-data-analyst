@@ -43,7 +43,7 @@ def db(empty_database):
 def insert(db: psycopg.Connection, table: str, **values) -> None:
     names = ", ".join(values)
     places = ", ".join(["%s"] * len(values))
-    db.execute(f"INSERT INTO {table} ({names}) VALUES ({places})", list(values.values()))  # noqa: S608
+    db.execute(f"INSERT INTO {table} ({names}) VALUES ({places})", list(values.values()))
 
 
 def add_run(db: psycopg.Connection, **values) -> None:
@@ -79,7 +79,7 @@ def test_database_refuses_values_that_break_a_rule(db) -> None:
     valid["llm_cache"] = cache | {"purpose": "eval", "sample": 1}
     for table, row in valid.items():
         insert(db, table, **row)
-        db.execute(f"DELETE FROM {table}")  # noqa: S608
+        db.execute(f"DELETE FROM {table}")
     insert(db, "eval_runs", **EVAL_RUN)
     valid["eval_items"] = ITEM | {"eval_run_id": EVAL_RUN["id"], "attempts": 1}
 

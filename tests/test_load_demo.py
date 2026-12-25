@@ -6,7 +6,8 @@ import sqlite3
 import psycopg
 import pytest
 
-from scripts.load_demo import load, read_descriptions
+from analyst.databases.descriptions import read_descriptions
+from scripts.load_demo import load
 
 pytestmark = pytest.mark.docker
 

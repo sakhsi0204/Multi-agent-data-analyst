@@ -6,7 +6,6 @@ Each one becomes a PostgreSQL schema. Running it again replaces them. It uses DE
 the app itself only ever has the read-only user.
 """
 
-import csv
 import sqlite3
 import time
 from pathlib import Path
@@ -15,6 +14,8 @@ import psycopg
 from psycopg import sql
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from analyst.databases.descriptions import read_descriptions
 
 SAMPLES = ("california_schools", "formula_1", "superhero")
 DATABASES = Path(__file__).parent.parent / "data" / "bird" / "databases"
@@ -60,27 +61,6 @@ def column_type(source: sqlite3.Connection, table: str, column: str, declared: s
         if source.execute(not_dates).fetchone() == (0,):
             return "date"
     return "text"
-
-
-def read_descriptions(folder: Path, table: str) -> dict[str, str]:
-    """Read BIRD's column descriptions, which become PostgreSQL comments."""
-    paths = [path for path in folder.glob("*.csv") if path.stem.lower() == table.lower()]
-    if not paths:
-        return {}
-    # Most files are UTF-8, a few were saved by Excel in the Windows encoding
-    data = paths[0].read_bytes()
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = data.decode("cp1252", errors="replace")
-
-    descriptions = {}
-    for row in csv.DictReader(text.splitlines(keepends=True)):
-        parts = (row.get("column_description"), row.get("value_description"))
-        description = ". ".join(" ".join(part.split()) for part in parts if part and part.strip())
-        if description:
-            descriptions[(row.get("original_column_name") or "").strip().lower()] = description
-    return descriptions
 
 
 def copy_table(

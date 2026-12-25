@@ -70,3 +70,9 @@ def empty_database(postgres: Postgres) -> Iterator[str]:
         admin.execute(f"CREATE DATABASE {name}")
         yield postgres.url(name)
         admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
+
+
+@pytest.fixture(scope="session")
+def anyio_backend() -> str:
+    """Async tests are marked with pytest.mark.anyio and run on asyncio."""
+    return "asyncio"

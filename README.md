@@ -243,7 +243,7 @@ Model output is untrusted input. Each rule has tests that try to break it.
 3. **Allowed tables only.** Every table must belong to the selected database. System tables are rejected, also when a `WITH` query hides them behind the same name. In the SQL that runs, each table has its schema and exact name, so the database can't pick another one.
 4. **Row limit.** `LIMIT 1000` is added when missing and lowered when larger.
 5. **Time limit.** A query is cancelled after 10 seconds.
-6. **Read-only at the database too.** SQLite files are opened in read-only mode. PostgreSQL uses a user with only `SELECT` rights and `default_transaction_read_only` on. Rules 1–5 can fail; this one still blocks writes.
+6. **Read-only at the database too.** SQLite files are opened in read-only mode. PostgreSQL uses a user with only `SELECT` rights and `default_transaction_read_only` on. The app sets this again on every connection, because PostgreSQL lets a user change its own defaults. Rules 1–5 can fail; this one still blocks writes.
 7. **Data is not instructions.** Text from tables and CSVs is passed to agents inside marked data blocks, with each value cut to 200 characters.
 8. **No secrets in prompts.** Connection strings and keys never reach the model.
 
@@ -258,6 +258,7 @@ The query that runs is generated from the checked syntax tree, not from the mode
 - **Fewer model calls:** the schema linker passes schemas of up to 40 columns on whole, without a model call. A result of one row and at most 3 columns is answered from the writer's one-line plan and the values, also without a model call.
 - **Charts:** a line for a date or year with numbers; a bar for 2–30 categories with numbers; a table for everything else. A chart may name only columns that are in the result, otherwise the table is shown.
 - **Follow-ups:** the last 3 questions in the chain and their final SQL are used as context. The earlier run must be `done`, on the same database and in the same session.
+- **Finding values:** the different values of all text columns are kept in memory, so "Alameda" in a question is found together with its columns. Columns with more than 20,000 different values are left out. The same question always finds the same values.
 - **Truncated results:** a result cut at 1,000 rows or 5 MB is marked `truncated`, and the page says so.
 - **CSV files:** at most 10 MB and 100 columns, UTF-8, with a header row; commas, semicolons and tabs are recognised. The file becomes one table with columns of type integer, real or text.
 - **Feedback:** one verdict per run; sending another replaces it. A note has at most 500 characters.
@@ -647,6 +648,7 @@ The first, third and fourth get their own records in `docs/adr/`.
 - The benchmark uses SQLite, while the sample databases use PostgreSQL, so accuracy in the demo isn't measured directly.
 - The free Gemini tier limits questions per day. When the quota is used up, the demo returns `MODEL_UNAVAILABLE` until it resets, and a full evaluation can take several days.
 - The free Render server has no lasting disk. An upload is lost when the server sleeps or restarts, which can be well before 24 hours; the page then asks for the file again.
+- The 5 MB limit is applied row by row. One very large value from PostgreSQL is still read whole before it is refused.
 - Rate limits are counted in memory, so they start afresh after a restart, and the app runs as a single instance.
 
 ---
@@ -660,7 +662,7 @@ Work from top to bottom. A step is done when its "Done when" check passes. Every
 | 1 | Project setup: FastAPI app, settings, Docker Compose with PostgreSQL (both databases and the read-only user), Dockerfile, `.gitignore`, `.env.example`, CI with secret scan | `docker compose up` starts the app, and `/api/v1/health` reports that the app database is reachable | ✅ Done: 32 tests. Health answers within about 3 s even when the database is frozen; a test showed that it first took 13 s, because the database driver waits 10 s to cancel a query. The read-only user can switch its own read-only setting off, so the tests also prove that it lacks the rights to write |
 | 2 | App tables with Alembic; `download_bird.py` and `load_demo.py` | Migrations run on an empty database; the three sample databases have the same row counts in PostgreSQL as in SQLite | ✅ Done: 50 tests in total. All 533,812 rows in 26 tables match, and so do the number of values and of different values in each of the 214 columns. The app uses plain SQL, so the migrations are the only description of the tables |
 | 3 | Safety layer: rules 1–4, with the attack list | More than 100 attack queries are rejected in both dialects, and every correct BIRD query of the 500 is accepted | ✅ Done: 413 tests in total. BIRD's 500 correct PostgreSQL queries are accepted too. sqlglot can change a query when it writes it back, so the results were compared as well: all 500 SQLite queries return the same rows in the same order as before the check. About 235,000 randomly mutated queries found no way around the rules |
-| 4 | Read-only connections, 10-second limit, 5 MB limit, schema reader, value search | Writes fail on real SQLite and PostgreSQL with the safety layer bypassed; a slow query is cancelled after 10 seconds | ⬜ To do |
+| 4 | Read-only connections, 10-second limit, 5 MB limit, schema reader, value search | Writes fail on real SQLite and PostgreSQL with the safety layer bypassed; a slow query is cancelled after 10 seconds | ✅ Done: 461 tests in total. SQLite has three locks of its own: a read-only file, `query_only`, and a list of allowed actions. For the sample databases the schema is read in at most 0.2 s and the value index built in at most 0.9 s, once per start |
 | 5 | Model client: Gemini, structured output, cache, throttle, retries, fake model | The same prompt twice makes one call; a simulated rate limit is retried 3 times and then gives `MODEL_UNAVAILABLE` | ⬜ To do |
 | 6 | First graph: SQL writer and executor with the PostgreSQL checkpointer; runs and steps are saved | A real question on a sample database returns rows, and its steps are in `run_steps` | ⬜ To do |
 | 7 | Fix loop: retries with the reason, empty results, best attempt | A scripted model that always fails gets exactly 3 retries, and the run ends as `may_be_wrong` or with the right error code | ⬜ To do |

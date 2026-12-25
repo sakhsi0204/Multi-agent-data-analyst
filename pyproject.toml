@@ -41,6 +41,7 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "S", "SIM", "RUF"]
+ignore = ["SIM905"]  # "a b c".split() is easier to read than a long list
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "S105", "S106", "S107"]  # tests use assert and made-up passwords
+"tests/*" = ["S101", "S105", "S106", "S107", "S608"]  # tests use assert, made-up passwords and SQL
