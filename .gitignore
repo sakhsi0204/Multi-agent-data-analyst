@@ -1,0 +1,20 @@
+# Secrets
+.env
+
+# Downloaded databases and uploads
+/data/
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Frontend
+node_modules/
+/frontend/dist/
+
+# Editors and macOS
+.vscode/
+.idea/
+.DS_Store

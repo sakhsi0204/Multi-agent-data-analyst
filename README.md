@@ -6,7 +6,7 @@ The agents share one LangGraph state, and every step is saved in PostgreSQL. Eac
 
 Accuracy is **measured, not assumed**: the project is scored on the public BIRD Mini-Dev benchmark (500 questions, 11 databases), for five setups from a single agent to the full team, and compared with BIRD's own prompt on the same model.
 
-> **Status: not built yet.** This README describes the finished project and doubles as the guide for building it. Progress is tracked in the [Build log](#build-log); results stay empty until they are measured.
+> **Status: in progress.** This README describes the finished project and doubles as the guide for building it. Progress is tracked in the [Build log](#build-log); results stay empty until they are measured.
 
 ---
 
@@ -300,7 +300,7 @@ REST over JSON under `/api/v1`, with interactive docs at `/docs`. No key is need
 | POST | `/runs/{id}/clarify` | Answer the clarifying question; the run resumes | Own session |
 | POST | `/runs/{id}/feedback` | Mark the answer right or wrong | Own session |
 | GET | `/eval/latest` | Latest benchmark results, ablations and failure examples | Public |
-| GET | `/health` | Health check, including the app database | Public |
+| GET | `/health` | Health check, including the app database: `200`, or `503` when it can't be reached | Public |
 
 **Request bodies:**
 - `/questions`: `database_id`, `question` and, for a follow-up, `previous_run_id`
@@ -351,7 +351,10 @@ Create a free Gemini API key in [Google AI Studio](https://aistudio.google.com/)
 ### Run
 
 ```bash
-cp .env.example .env    # then set GEMINI_API_KEY and the two passwords
+# First time only: create .env with two random passwords, then add your GEMINI_API_KEY to it
+cp .env.example .env
+sed -i '' "s/change-app-password/$(openssl rand -hex 16)/g" .env
+sed -i '' "s/change-reader-password/$(openssl rand -hex 16)/g" .env
 
 # The three sample databases, about 34 MB
 uv run python scripts/download_bird.py --databases california_schools,formula_1,superhero
@@ -360,7 +363,7 @@ docker compose up -d --build --wait
 uv run python scripts/load_demo.py
 ```
 
-Open http://localhost:8000. `docker compose down` stops everything and keeps the data.
+Open http://localhost:8000. `docker compose down` stops everything and keeps the data; adding `-v` deletes the data too. PostgreSQL reads the passwords only when it first creates its data, so after changing one, run `docker compose down -v`.
 
 **Frontend development:** `cd frontend && npm install && npm run dev` serves the page on http://localhost:5173 and passes API calls to port 8000.
 
@@ -377,14 +380,15 @@ GEMINI_THINKING_LEVEL=low
 MODEL_RPM=10
 MODEL_RPD=250
 
-# Local PostgreSQL; port 5433 leaves 5432 free for other projects
-APP_DB_PASSWORD=change-me
-DEMO_READER_PASSWORD=change-me-too
-APP_DATABASE_URL=postgresql://analyst:change-me@localhost:5433/app
+# Local PostgreSQL; port 5433 leaves 5432 free for other projects.
+# Use only letters and digits in the passwords, because they are part of the addresses.
+APP_DB_PASSWORD=change-app-password
+DEMO_READER_PASSWORD=change-reader-password
+APP_DATABASE_URL=postgresql://analyst:change-app-password@localhost:5433/app
 # Used only by load_demo.py, never by the app
-DEMO_ADMIN_URL=postgresql://analyst:change-me@localhost:5433/demo
+DEMO_ADMIN_URL=postgresql://analyst:change-app-password@localhost:5433/demo
 # The read-only user that runs model-written SQL
-DEMO_DATABASE_URL=postgresql://demo_reader:change-me-too@localhost:5433/demo
+DEMO_DATABASE_URL=postgresql://demo_reader:change-reader-password@localhost:5433/demo
 
 # Optional: where uploaded CSV databases are kept
 UPLOAD_DIR=data/uploads
@@ -461,7 +465,7 @@ The demo runs on Render's free plan. The server sleeps after 15 minutes without 
 
 To deploy your own copy:
 
-1. **Neon:** create a project with PostgreSQL 18 and two databases, `app` and `demo`. Use the direct connection, not the pooled one. Run `docker/postgres/init.sql` to create the read-only user, then run `load_demo.py` with `DEMO_ADMIN_URL` set to Neon.
+1. **Neon:** create a project with PostgreSQL 18 and two databases, `app` and `demo`. Use the direct connection, not the pooled one. Set `DEMO_READER_PASSWORD` and run `docker/postgres/init.sql` with `psql` to create the read-only user, then run `load_demo.py` with `DEMO_ADMIN_URL` set to Neon.
 2. **Render:** choose **New > Blueprint** and the repository. It reads `render.yaml` and asks for `GEMINI_API_KEY`, `APP_DATABASE_URL` and `DEMO_DATABASE_URL`. `DEMO_ADMIN_URL` is never given to Render.
 3. Open the address Render shows.
 
@@ -646,7 +650,7 @@ Work from top to bottom. A step is done when its "Done when" check passes. Every
 
 | # | Component | Done when | Status |
 |---|---|---|---|
-| 1 | Project setup: FastAPI app, settings, Docker Compose with PostgreSQL (both databases and the read-only user), Dockerfile, `.gitignore`, `.env.example`, CI with secret scan | `docker compose up` starts the app, and `/api/v1/health` reports that the app database is reachable | ⬜ To do |
+| 1 | Project setup: FastAPI app, settings, Docker Compose with PostgreSQL (both databases and the read-only user), Dockerfile, `.gitignore`, `.env.example`, CI with secret scan | `docker compose up` starts the app, and `/api/v1/health` reports that the app database is reachable | ✅ Done: 32 tests. Health answers within about 3 s even when the database is frozen; a test showed that it first took 13 s, because the database driver waits 10 s to cancel a query. The read-only user can switch its own read-only setting off, so the tests also prove that it lacks the rights to write |
 | 2 | App tables with Alembic; `download_bird.py` and `load_demo.py` | Migrations run on an empty database; the three sample databases have the same row counts in PostgreSQL as in SQLite | ⬜ To do |
 | 3 | Safety layer: rules 1–4, with the attack list | More than 100 attack queries are rejected in both dialects, and every correct BIRD query of the 500 is accepted | ⬜ To do |
 | 4 | Read-only connections, 10-second limit, 5 MB limit, schema reader, value search | Writes fail on real SQLite and PostgreSQL with the safety layer bypassed; a slow query is cancelled after 10 seconds | ⬜ To do |

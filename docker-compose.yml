@@ -1,0 +1,35 @@
+name: data-analyst
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: analyst
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?copy .env.example to .env first}
+      DEMO_READER_PASSWORD: ${DEMO_READER_PASSWORD:?copy .env.example to .env first}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # -h: the temporary server that runs init.sql listens only on a socket, so it doesn't count
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "analyst", "-d", "app"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    # Only what the app needs: DEMO_ADMIN_URL is never passed on
+    environment:
+      APP_DATABASE_URL: postgresql://analyst:${APP_DB_PASSWORD}@postgres:5432/app
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres-data:

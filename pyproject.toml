@@ -1,0 +1,42 @@
+[project]
+name = "multi-agent-data-analyst"
+version = "0.1.0"
+description = "Ask a database a question in plain English; a team of agents writes, checks and runs the SQL."
+readme = "README.md"
+requires-python = "==3.12.*"
+dependencies = [
+    "fastapi>=0.168,<0.169",
+    "psycopg[binary,pool]>=3.3,<4",
+    "pydantic>=2.14,<3",
+    "pydantic-settings>=2.16,<3",
+    "uvicorn>=0.58,<0.59",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.2",
+    "pytest>=9.2,<10",
+    "ruff>=0.17,<0.18",
+    "testcontainers>=4.16,<5",
+]
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "analyst"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = ["docker: needs a running Docker, starts its own containers"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106", "S107"]  # tests use assert and made-up passwords
