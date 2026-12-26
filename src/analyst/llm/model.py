@@ -8,9 +8,22 @@ from typing import Any
 class ModelUnavailable(Exception):
     """The model can't answer now. The API reports it as MODEL_UNAVAILABLE."""
 
+    # What was spent on replies before it failed
+    calls = 0
+    tokens = 0
+    ms = 0
+
 
 class DailyQuotaUsedUp(ModelUnavailable):
     """No more calls today, so trying again soon is pointless. The evaluation stops here."""
+
+
+class InvalidReply(ModelUnavailable):
+    """The model works, but it can't answer this request. An evaluation counts that as wrong."""
+
+    def __init__(self, calls: int, tokens: int, ms: int) -> None:
+        super().__init__("The model gave no usable answer.")
+        self.calls, self.tokens, self.ms = calls, tokens, ms
 
 
 class TemporaryModelError(Exception):
@@ -19,9 +32,9 @@ class TemporaryModelError(Exception):
 
 @dataclass(frozen=True)
 class ModelRequest:
-    system: str  # instructions, written by us
+    system: str | None  # instructions, written by us
     prompt: str  # the question and the data
-    schema: dict[str, Any]  # JSON schema of the reply
+    schema: dict[str, Any] | None  # JSON schema of the reply; None for plain text
 
 
 @dataclass(frozen=True)

@@ -8,7 +8,7 @@ from functools import partial
 from psycopg_pool import AsyncConnectionPool
 
 from analyst.agents.graph import build_graph, create_checkpointer
-from analyst.agents.state import RunContext, RunState
+from analyst.agents.state import RunContext, RunState, shown_result
 from analyst.databases.base import Database
 from analyst.llm.client import ModelClient
 from analyst.llm.model import ModelUnavailable
@@ -65,14 +65,11 @@ class Runner:
         )
 
     async def _save_outcome(self, run_id: str, state: RunState) -> None:
-        # A problem that is still there means that the retries ran out
-        gave_up = state["problem"] is not None
-        shown = state["best"] if gave_up else state["result"]
+        gave_up, shown = shown_result(state)
         if shown is None:
             # The last query is shown to the user, but it never ran or didn't work
-            code = "UNSAFE_SQL" if state["unsafe"] else "NO_ANSWER"
+            code = "UNSAFE_SQL" if state["failures"][-1]["unsafe"] else "NO_ANSWER"
             await self.store.finish(run_id, code, state["sql"])
         else:
-            result = dict(shown)
-            sql = result.pop("sql")
-            await self.store.finish(run_id, None, sql, result, may_be_wrong=gave_up)
+            result = {name: shown[name] for name in ("columns", "rows", "truncated")}
+            await self.store.finish(run_id, None, shown["sql"], result, may_be_wrong=gave_up)

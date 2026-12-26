@@ -4,7 +4,8 @@ from collections.abc import Sequence
 
 from analyst.agents.state import Failure
 from analyst.databases.base import Table
-from analyst.prompts.blocks import DATA_NOTE, block, describe_schema
+from analyst.databases.values import ValueMatch
+from analyst.prompts.blocks import DATA_NOTE, block, describe_schema, describe_values
 from analyst.safety.checker import MAX_LENGTH, Dialect
 
 MAX_REASON_LENGTH = 500
@@ -20,9 +21,16 @@ Rules:
 - Leave out empty values (NULL) when they would change a ranking or a calculation.
 - Add LIMIT only when the question asks for a number of rows, such as "top 5" or "the highest".
 {dialect}
+- <values> lists stored values that look like words in the question. When one is meant, write it
+  exactly like that, also if the question spells it differently. Some only look alike.
 - <attempts> holds your earlier queries for this question, each with the problem that sent it back.
   Write a query that solves the problem, and don't repeat an earlier mistake.
 - {data_note}
+
+Reply with one short sentence that says how the query answers the question, then the query:
+```sql
+SELECT ...
+```
 
 Examples, from another database:
 
@@ -87,9 +95,17 @@ def system(dialect: Dialect) -> str:
     )
 
 
-def prompt(question: str, tables: Sequence[Table], failures: Sequence[Failure] = ()) -> str:
+def prompt(
+    question: str,
+    tables: Sequence[Table],
+    failures: Sequence[Failure] = (),
+    values: Sequence[ValueMatch] = (),
+) -> str:
     # The schema comes first: it stays the same between questions
-    blocks = [block("schema", describe_schema(tables)), block("question", question)]
+    blocks = [block("schema", describe_schema(tables))]
+    if values:
+        blocks.append(block("values", describe_values(values)))
+    blocks.append(block("question", question))
     if failures:
         attempts = (
             f"Attempt {number}: {failure['sql'][:MAX_LENGTH]}\n"

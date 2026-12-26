@@ -13,7 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from analyst.agents import executor
 from analyst.agents.graph import build_graph, create_checkpointer
-from analyst.agents.sql_writer import WrittenQuery
+from analyst.agents.sql_writer import WrittenQuery, read_reply
 from analyst.agents.state import RunContext
 from analyst.config import Settings
 from analyst.databases.postgres import PostgresDatabase, create_reader_pool, sample_databases
@@ -99,7 +99,9 @@ async def test_a_question_returns_rows_and_saves_its_steps(pool, database) -> No
     assert (run.attempts, run.model_calls, run.tokens) == (1, 1, 42)
     assert run.ms == sum(step.ms for step in steps)
 
-    writer, execution = steps
+    linker, writer, execution = steps
+    assert (linker.agent, linker.model_calls) == ("schema_linker", 0)  # a small schema
+    assert linker.output_summary == "Small schema, passed on whole"
     assert (writer.agent, writer.input_summary) == ("sql_writer", "2 tables, 7 columns")
     assert (writer.output_summary, writer.sql) == (OSLO.plan, OSLO.sql)
     assert (writer.model_calls, writer.tokens) == (1, 42)
@@ -109,6 +111,19 @@ async def test_a_question_returns_rows_and_saves_its_steps(pool, database) -> No
     [request_sent] = model.requests
     assert QUESTION in request_sent.prompt
     assert '"City" ' in request_sent.prompt
+
+
+async def test_quotes_in_a_query_need_no_escaping() -> None:
+    """In JSON, one forgotten backslash cut the query off at its first quoted name."""
+    sql = 'SELECT T1."Free Meal Count (K-12)", \'a\\b\' FROM "frpm" AS T1'
+    query = read_reply(f"Look it\n up.\n```sql\n{sql}\n```")
+    assert (query.plan, query.sql) == ("Look it up.", sql)
+    assert read_reply(str(query)) == query
+
+
+async def test_a_reply_without_a_query_is_asked_for_again(pool, shop) -> None:
+    run, _ = await ask(Runner(pool, make_client(FakeModel(["I can't.", OSLO])), {"shop": shop}))
+    assert (run.status, run.model_calls, run.attempts) == ("done", 2, 1)
 
 
 async def test_an_unsafe_query_is_shown_but_never_run(pool, shop, monkeypatch) -> None:
@@ -132,9 +147,9 @@ async def test_a_model_that_always_fails_gets_exactly_3_retries(pool, shop) -> N
     assert len(model.requests) == 4
     assert (run.status, run.error_code, run.attempts) == ("failed", "NO_ANSWER", 4)
     assert (run.model_calls, run.tokens, run.final_sql) == (4, 40, WRONG.sql)
-    assert [step.agent for step in steps] == ["sql_writer", "executor"] * 4
-    assert all("nme" in step.error for step in steps[1::2])
-    assert steps[6].input_summary.endswith(", attempt 4")
+    assert [step.agent for step in steps] == ["schema_linker", *["sql_writer", "executor"] * 4]
+    assert all("nme" in step.error for step in steps[2::2])
+    assert steps[7].input_summary.endswith(", attempt 4")
 
 
 async def test_the_writer_sees_every_earlier_query_with_its_problem(pool, shop) -> None:
@@ -155,8 +170,8 @@ async def test_the_first_empty_result_goes_back_and_can_be_fixed(pool, shop) -> 
     model = FakeModel([EMPTY, OSLO])
     run, steps = await ask(Runner(pool, make_client(model), {"shop": shop}))
     assert (run.result["rows"], run.attempts) == ([["Ada"], ["Cy"]], 2)
-    assert steps[1].output_summary == "0 rows"
-    assert steps[1].error.startswith("The query ran but returned no rows.")
+    assert steps[2].output_summary == "0 rows"
+    assert steps[2].error.startswith("The query ran but returned no rows.")
     assert "returned no rows" in model.requests[1].prompt
 
 
@@ -218,7 +233,7 @@ async def test_a_model_outage_during_a_retry_ends_the_run(pool, shop) -> None:
     model = FakeModel([WRONG, ModelUnavailable("Too many questions at the moment.")])
     run, steps = await ask(Runner(pool, make_client(model), {"shop": shop}))
     assert (run.status, run.error_code, run.attempts) == ("failed", "MODEL_UNAVAILABLE", 1)
-    assert len(steps) == 3
+    assert len(steps) == 4
 
 
 async def test_an_interrupted_retry_keeps_the_count(pool, shop) -> None:
@@ -249,7 +264,7 @@ async def test_an_interrupted_retry_keeps_the_count(pool, shop) -> None:
         {"configurable": {"thread_id": run_id}},
         context=RunContext(shop, make_client(model), save_step),
     )
-    assert (len(model.requests), len(state["failures"]), state["steps"]) == (2, 4, 8)
+    assert (len(model.requests), len(state["failures"]), state["steps"]) == (2, 4, 9)
 
 
 # Failures outside the query
@@ -257,7 +272,7 @@ async def test_an_interrupted_retry_keeps_the_count(pool, shop) -> None:
 
 async def test_a_model_outage_ends_the_run(pool, shop) -> None:
     model = FakeModel([ModelUnavailable("The model doesn't answer at the moment.")])
-    run, [step] = await ask(Runner(pool, make_client(model), {"shop": shop}))
+    run, [_, step] = await ask(Runner(pool, make_client(model), {"shop": shop}))
     assert (run.status, run.error_code, run.attempts) == ("failed", "MODEL_UNAVAILABLE", 0)
     assert (step.agent, step.error) == ("sql_writer", "The model doesn't answer at the moment.")
 
@@ -272,7 +287,7 @@ async def test_a_bug_ends_the_run_and_its_message_stays_out_of_the_log(
     caplog.set_level(logging.DEBUG)
     run, steps = await ask(Runner(pool, make_client(FakeModel([OSLO])), {"shop": shop}))
     assert (run.status, run.error_code) == ("failed", "INTERNAL_ERROR")
-    assert len(steps) == 1
+    assert len(steps) == 2
     assert f"Run {run.id} failed: OperationalError in {__file__}" in caplog.text
     for private in ("top-secret", QUESTION):
         assert private not in caplog.text
@@ -318,7 +333,7 @@ async def test_an_interrupted_run_continues_after_the_last_finished_step(
         context=RunContext(shop, make_client(FakeModel([])), save_step),
     )
     assert state["result"]["rows"] == [["Ada"], ["Cy"]]
-    assert saved == [(2, "executor")]
+    assert saved == [(3, "executor")]
 
 
 async def test_a_checkpoint_brings_back_only_plain_values(pool) -> None:

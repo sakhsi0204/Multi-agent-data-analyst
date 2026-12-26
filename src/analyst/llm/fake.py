@@ -39,5 +39,6 @@ class FakeModel(Model):
                 raise AssertionError("The fake model has no answer left for this request")
         if isinstance(answer, Exception):
             raise answer
-        text = answer.model_dump_json() if isinstance(answer, BaseModel) else answer
+        as_json = isinstance(answer, BaseModel) and request.schema is not None
+        text = answer.model_dump_json() if as_json else str(answer)
         return ModelReply(text, self._tokens)

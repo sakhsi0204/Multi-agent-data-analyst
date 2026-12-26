@@ -5,6 +5,7 @@ The index keeps the different values of all short text columns in memory: about 
 largest sample database.
 """
 
+import difflib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -15,11 +16,13 @@ MAX_VALUE_LENGTH = 100
 MAX_PHRASE_WORDS = 8
 MAX_MATCHES = 20
 MAX_PARTIAL_PER_PHRASE = 5
+MAX_SIMILAR_PER_PHRASE = 3
+SIMILARITY = 0.85  # of 1; "batmann" and "batman" reach 0.92
 
 # Too common to look up on their own; as part of a longer phrase they count
 STOP_WORDS = frozenset(
     "a about after all an and any are as at average be been before best between by can count did "
-    "do does each every find first for from give had has have highest how i in is it its last "
+    "do does each every find first for from give had has have highest hint how i in is it its last "
     "least list longest lowest many max maximum me min minimum more most much name names no not "
     "number of on one only or other over per percent percentage please same second shortest should "
     "show some state than that the their them there these they this those three to top total two "
@@ -55,7 +58,8 @@ class ValueIndex:
                 self._by_words.setdefault(key, []).append(ValueMatch(table, column, value))
 
     def find(self, question: str) -> list[ValueMatch]:
-        """Exact matches first, longest first; then values that contain a name in the question."""
+        """Exact matches first, longest first; then values that contain a name in the question,
+        or else are spelled almost like it."""
         spoken = [match.group() for match in re.finditer(r"\w+", question)]
         folded = [word.casefold() for word in spoken]
         matches: list[ValueMatch] = []
@@ -74,9 +78,19 @@ class ValueIndex:
 
         for phrase in self._names_without_match(question, spoken, used):
             contains = [key for key in self._by_words if f" {phrase} " in f" {key} "]
-            for key in sorted(contains, key=lambda key: (len(key), key))[:MAX_PARTIAL_PER_PHRASE]:
+            keys = sorted(contains, key=lambda key: (len(key), key))[:MAX_PARTIAL_PER_PHRASE]
+            for key in keys or self._similar(phrase):
                 matches += self._by_words[key]
         return list(dict.fromkeys(matches))[:MAX_MATCHES]
+
+    def _similar(self, phrase: str) -> list[str]:
+        """Values for a misspelled name. Its first letter must be right, which keeps this fast."""
+        candidates = [
+            key
+            for key in self._by_words
+            if key[0] == phrase[0] and abs(len(key) - len(phrase)) <= 2
+        ]
+        return difflib.get_close_matches(phrase, candidates, MAX_SIMILAR_PER_PHRASE, SIMILARITY)
 
     @staticmethod
     def _worth_looking_up(word: str) -> bool:

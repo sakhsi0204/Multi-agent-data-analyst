@@ -44,18 +44,22 @@ class GeminiModel(Model):
         )
 
     async def generate(self, request: ModelRequest) -> ModelReply:
+        options = {}
+        if request.system is not None:
+            options["system_instruction"] = request.system
+        if request.schema is not None:
+            options["response_format"] = {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": request.schema,
+            }
         try:
             interaction = await self._client.aio.interactions.create(
                 model=self.name,
-                system_instruction=request.system,
                 input=request.prompt,
                 generation_config=self.settings,
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": request.schema,
-                },
                 store=False,  # Google keeps no copy of the conversation for later turns
+                **options,
             )
         except APIConnectionError as error:  # also timeouts
             raise TemporaryModelError(type(error).__name__) from error

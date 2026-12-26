@@ -16,7 +16,7 @@ from analyst.llm.client import ModelClient, inline_schema
 from analyst.llm.create import create_model_client
 from analyst.llm.fake import FakeModel
 from analyst.llm.gemini import GeminiModel
-from analyst.llm.model import DailyQuotaUsedUp, ModelUnavailable, TemporaryModelError
+from analyst.llm.model import DailyQuotaUsedUp, InvalidReply, ModelUnavailable, TemporaryModelError
 from analyst.llm.throttle import Throttle, quota_day_start
 from analyst.storage.migrate import migrate
 
@@ -156,6 +156,23 @@ async def test_two_invalid_replies_are_unavailable(pool) -> None:
     with pytest.raises(ModelUnavailable):
         await make_client(model, pool).ask("system", "prompt", Sql)
     assert len(model.requests) == 2
+
+
+async def test_a_plain_text_reply_is_kept_word_for_word(pool) -> None:
+    text = 'I think:\n```sql\nSELECT "é"\n```\n'
+    model = FakeModel([text])
+    client = make_client(model, pool)
+    first = await client.ask_text("prompt")
+    second = await client.ask_text("prompt")
+    assert (first.value, second.value, second.cached) == (text, text, True)
+    assert (client.calls_made, len(model.requests)) == (1, 1)
+
+
+async def test_an_invalid_reply_tells_what_it_cost() -> None:
+    client = make_client(FakeModel(["", " "], tokens=10))
+    with pytest.raises(InvalidReply) as caught:
+        await client.ask_text("prompt")
+    assert (caught.value.calls, caught.value.tokens, client.calls_made) == (2, 20, 2)
 
 
 async def test_a_stored_answer_that_no_longer_fits_is_replaced(pool) -> None:

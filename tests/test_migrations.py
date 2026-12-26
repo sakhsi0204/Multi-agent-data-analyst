@@ -71,6 +71,7 @@ EVAL_RUN = {
     "model": "m",
     "sample": 1,
     "git_commit": "g",
+    "thinking_level": "low",
 }
 
 

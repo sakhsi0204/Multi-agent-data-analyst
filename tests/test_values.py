@@ -48,3 +48,28 @@ def test_the_number_of_matches_is_limited() -> None:
     for number in range(100):
         index.add("t", f"c{number}", ["Alameda"])
     assert len(index.find("Alameda")) == MAX_MATCHES
+
+
+@pytest.mark.parametrize(
+    ("question", "found"),
+    [
+        ("Who is Batmann?", ["Batman"]),
+        ("Who is Btman?", ["Batman"]),
+        ("Heroes of Marvell Comics?", ["Marvel Comics"]),
+        ("Who is Batman?", ["Batman"]),  # the right spelling finds nothing else
+        ("Who is Katman?", []),  # the first letter must be right
+        ("Who is Barman?", []),  # one letter of six is too different
+        ("who is batmann?", []),  # only names are looked up this way
+    ],
+)
+def test_a_misspelled_name_finds_the_stored_one(question, found) -> None:
+    index = ValueIndex()
+    index.add("hero", "name", ["Batman", "Superman", "Wonder Woman"])
+    index.add("publisher", "name", ["Marvel Comics", "DC Comics"])
+    assert [match.value for match in index.find(question)] == found
+
+
+def test_the_word_hint_is_not_a_value() -> None:
+    index = ValueIndex()
+    index.add("t", "c", ["Hint", "A hint for you"])
+    assert index.find("How many? Hint: count them") == []

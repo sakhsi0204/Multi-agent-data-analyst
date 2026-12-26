@@ -4,8 +4,8 @@ import asyncio
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
@@ -25,7 +25,7 @@ from analyst.databases.base import (
 )
 from analyst.databases.descriptions import read_descriptions
 from analyst.databases.values import MAX_DISTINCT, ValueIndex
-from analyst.safety.checker import CheckedQuery, Dialect
+from analyst.safety.checker import AllowedTables, CheckedQuery, Dialect, check
 
 T = TypeVar("T")
 
@@ -62,13 +62,41 @@ class SqliteDatabase(Database):
         return db
 
     async def _execute(self, query: CheckedQuery, time_limit: float) -> Result:
+        def build(cursor: sqlite3.Cursor) -> Result:
+            result = ResultBuilder(query, (column[0] for column in cursor.description))
+            for row in cursor:
+                if not result.add(row):
+                    break
+            return result.build()
+
+        return await self._read_query(query, build, time_limit)
+
+    async def read_all(self, sql: str, use: Callable[[Iterable[tuple]], T], time_limit: float) -> T:
+        """For the evaluation: check a model-written query, then hand over its rows one by one.
+
+        The rows are neither limited nor changed. Raises UnsafeQuery or QueryFailed.
+        """
+        names = [table.name for table in await self.tables()]
+        query = check(sql, AllowedTables(self.dialect, names, self._schema_name), row_limit=None)
+        return await self._read_query(query, use, time_limit)
+
+    async def _read_query(
+        self, query: CheckedQuery, use: Callable[[sqlite3.Cursor], T], time_limit: float
+    ) -> T:
         stop = threading.Event()
+
+        def work() -> T:
+            with self._guarded(time_limit, stop) as db:
+                return use(db.execute(query.sql))
+
         try:
-            return await asyncio.to_thread(self._execute_now, query, time_limit, stop)
+            return await asyncio.to_thread(work)
         finally:
             stop.set()  # if the caller gave up, the thread must not go on
 
-    def _execute_now(self, query: CheckedQuery, time_limit: float, stop: threading.Event) -> Result:
+    @contextmanager
+    def _guarded(self, time_limit: float, stop: threading.Event) -> Iterator[sqlite3.Connection]:
+        """A connection that can only read, until the time is up."""
         with closing(self._connect()) as db:
             db.execute("PRAGMA query_only = ON")
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, SIZE_LIMIT_BYTES)
@@ -81,12 +109,7 @@ class SqliteDatabase(Database):
             deadline = time.monotonic() + time_limit
             db.set_progress_handler(lambda: stop.is_set() or time.monotonic() > deadline, 1000)
             try:
-                cursor = db.execute(query.sql)
-                result = ResultBuilder(query, (column[0] for column in cursor.description))
-                for row in cursor:
-                    if not result.add(row):
-                        break
-                return result.build()
+                yield db
             except sqlite3.Error as error:
                 if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
                     raise QueryFailed(

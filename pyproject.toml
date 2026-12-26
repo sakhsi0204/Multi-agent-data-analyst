@@ -37,7 +37,10 @@ module-name = "analyst"
 testpaths = ["tests"]
 pythonpath = ["."]  # lets tests import scripts/
 addopts = "--strict-markers"
-markers = ["docker: needs a running Docker, starts its own containers"]
+markers = [
+    "docker: needs a running Docker, starts its own containers",
+    "slow: takes about a minute with all 11 BIRD databases",
+]
 
 [tool.ruff]
 line-length = 100

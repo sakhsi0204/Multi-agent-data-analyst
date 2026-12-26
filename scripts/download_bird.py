@@ -24,11 +24,12 @@ DATA = Path(__file__).parent.parent / "data" / "bird"
 
 # Pinned, so that every evaluation uses the same questions
 DATASET_COMMIT = "5b256b5a9c17478f06ed6912612e9a14d17065c8"
-QUESTIONS_URL = (
-    "https://huggingface.co/datasets/birdsql/bird_mini_dev/resolve/"
-    f"{DATASET_COMMIT}/data/mini_dev_sqlite.jsonl"
-)
+DATASET_URL = f"https://huggingface.co/datasets/birdsql/bird_mini_dev/resolve/{DATASET_COMMIT}"
+QUESTIONS_URL = f"{DATASET_URL}/data/mini_dev_sqlite.jsonl"
 QUESTIONS_SHA256 = "926af2a0d1b47e5d0d15a7aa8a34d4721007f4550a881555b6a89496b54a2606"
+# The same questions, each with the finished prompt that BIRD uses to compare models
+PROMPTS_URL = f"{DATASET_URL}/baseline_inference/mini_dev_sqlite.jsonl"
+PROMPTS_SHA256 = "b060ee9cb69be62a052f5e40367afeb2cf08f345f15ca318fd9a0f9bf52d53ef"
 
 DATABASES = (
     "california_schools",
@@ -160,13 +161,17 @@ def download_table_list(target: Path, package: Package = PACKAGE) -> None:
 
 
 def download_questions(target: Path) -> None:
-    path = target / "mini_dev_sqlite.jsonl"
-    if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == QUESTIONS_SHA256:
+    _download_pinned(QUESTIONS_URL, QUESTIONS_SHA256, target / "mini_dev_sqlite.jsonl")
+    _download_pinned(PROMPTS_URL, PROMPTS_SHA256, target / "bird_prompts.jsonl")
+
+
+def _download_pinned(url: str, sha256: str, path: Path) -> None:
+    if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == sha256:
         return
-    data = fetch(QUESTIONS_URL)
-    if hashlib.sha256(data).hexdigest() != QUESTIONS_SHA256:
+    data = fetch(url)
+    if hashlib.sha256(data).hexdigest() != sha256:
         raise SystemExit("The downloaded questions are not the expected version")
-    target.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
 

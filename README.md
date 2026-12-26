@@ -67,9 +67,9 @@ flowchart LR
 
 | Agent | Job | Input | Output | Tools |
 |---|---|---|---|---|
-| Schema linker | Pick the tables and columns the question needs, so the prompt stays small | Question, full schema, column descriptions, sample values | Short list of tables, columns and joins | Schema reader, value search |
+| Schema linker | Pick the tables and columns the question needs, so the prompt stays small | Question, full schema in a compact form, stored values that match the question | Short list of tables and columns; the joins between them are added by code | Schema reader, value search |
 | Clarifier | Decide whether the question is ambiguous; if so, ask one short question | Question, linked schema | "Clear", or a question with 2–4 suggested answers | None |
-| SQL writer | Write one query | Question, linked schema, any clarification, 3 fixed examples per SQL dialect, any earlier failure | SQL and a one-line plan | None |
+| SQL writer | Write one query | Question, linked schema (the full one on a retry), matching values, any clarification, 3 fixed examples per SQL dialect, any earlier failure | SQL and a one-line plan | None |
 | Executor and fixer | Check the query, run it, and send failures back with the reason. Plain code, no model call | SQL | Rows, or an error with its reason | Safety layer, read-only database |
 | Verifier | Check that the result answers the question: right columns, sensible row count, units | Question, SQL, first 20 rows | Pass, or a specific problem to fix | None |
 | Answer writer | Explain the result and choose a chart | Question, first 50 rows | Short answer, chart settings | None |
@@ -136,7 +136,11 @@ multi-agent-data-analyst/
 │   └── storage/           # app tables and Alembic migrations
 ├── frontend/              # React app: ask page, evaluation page
 ├── eval/
-│   ├── run.py             # evaluation runner, setups P and A–E
+│   ├── run.py             # evaluation runner: starts, stops and continues passes
+│   ├── setups.py          # setups P and A–E
+│   ├── questions.py       # the 500 questions and their databases
+│   ├── store.py           # passes and answers in the app database
+│   ├── linking.py         # how much the schema linker saves, and what it misses
 │   ├── score.py           # execution accuracy, same rule as BIRD's scorer
 │   ├── clarifier_set.json # 40 hand-written questions
 │   ├── failures.json      # 30 wrong answers, read and grouped
@@ -175,7 +179,7 @@ The benchmark is **BIRD Mini-Dev, SQLite version, 2026 release**: 500 questions 
 | Moderate | 32 |
 | Challenging | 460 |
 
-- **Questions:** from [BIRD's dataset](https://huggingface.co/datasets/birdsql/bird_mini_dev), pinned to commit `5b256b5`, so every run uses the same questions. The 2025 release had mostly easier questions, so scores on the two can't be compared.
+- **Questions:** from [BIRD's dataset](https://huggingface.co/datasets/birdsql/bird_mini_dev), pinned to commit `5b256b5`, so every run uses the same questions. The 2025 release had mostly easier questions, so scores on the two can't be compared. The same commit holds BIRD's finished prompt for each question, which setup P sends word for word.
 - **Databases:** from [BIRD's official package](https://bird-bench.oss-cn-beijing.aliyuncs.com/minidev.zip), pinned by its ETag. `download_bird.py` reads only the parts it needs from the 0.8 GB zip: about 350 MB for all 11 databases, which take 1.5 GB on disk.
 - **Evidence hints:** BIRD gives a short hint with 365 of the 500 questions. The hints are used, as in the official setup.
 - **In PostgreSQL:** `load_demo.py` copies the three sample databases with their original table and column names (126 of them contain capitals, spaces or symbols, so SQL must quote them). SQLite doesn't enforce column types, so the types are chosen from the values. BIRD's column descriptions become PostgreSQL comments.
@@ -206,7 +210,7 @@ Times are stored in UTC, durations as whole milliseconds and token counts as int
 | `uploads` | id, session_id, name, file_path, size_bytes, created_at, expires_at | One row per uploaded CSV |
 | `feedback` | id, run_id (unique), correct (yes/no), note, question, final_sql, created_at | One verdict per run. Question and SQL are copied, so a wrong answer can be reviewed after its run is deleted |
 | `llm_cache` | prompt_hash + model + sample (unique; sample 0 is the demo, 1–3 are evaluation passes), purpose (`demo`, `eval`), response (jsonb), calls (1–2), tokens, ms, created_at | Stored model responses. The hash covers the prompt, the reply's schema and all model settings |
-| `eval_runs` | id, setup (`P`, `A`–`E`), dataset_commit, model, sample (1–3), git_commit, started_at, finished_at, correct_simple, correct_moderate, correct_challenging, median_tokens, median_calls, median_ms, limits_hit (jsonb) | One pass of a setup over the questions |
+| `eval_runs` | id, setup (`P`, `A`–`E`), dataset_commit, model, thinking_level, sample (1–3), git_commit, started_at, finished_at, correct_simple, correct_moderate, correct_challenging, median_tokens, median_calls, median_ms, limits_hit (jsonb) | One pass of a setup over the questions |
 | `eval_items` | eval_run_id + question_id (unique), first_sql, first_correct, predicted_sql, correct, attempts, unsafe_attempts, model_calls, tokens, ms | One row per question in a pass |
 
 **The database enforces some rules itself**, so a bug in the app can't quietly break them: a run has at most 4 attempts, a waiting run has a question, only a failed run has an error code, an upload lives at most 24 hours, and visitors never share a cached response with an evaluation.
@@ -257,10 +261,11 @@ The query that runs is generated from the checked syntax tree, not from the mode
 - **Best attempt:** when the retries run out, the latest attempt that returned rows is shown, or else the latest one that ran. `may_be_wrong` is set, and the answer says so.
 - **Nothing to show:** if no attempt ran, the run fails: `UNSAFE_SQL` when the last query broke a safety rule, `NO_ANSWER` otherwise.
 - **Clarifier:** asks at most one question per run and doesn't ask again after the answer. An answer has at most 200 characters.
+- **Linked schema:** a chosen table with up to 20 columns keeps them all; a wider one keeps the chosen columns and all keys. A retry gets the full schema, in case the linker left out something that the query needs. If the linker gives no usable answer, the run goes on with the full schema.
 - **Fewer model calls:** the schema linker passes schemas of up to 40 columns on whole, without a model call. A result of one row and at most 3 columns is answered from the writer's one-line plan and the values, also without a model call.
 - **Charts:** a line for a date or year with numbers; a bar for 2–30 categories with numbers; a table for everything else. A chart may name only columns that are in the result, otherwise the table is shown.
 - **Follow-ups:** the last 3 questions in the chain and their final SQL are used as context. The earlier run must be `done`, on the same database and in the same session.
-- **Finding values:** the different values of all text columns are kept in memory, so "Alameda" in a question is found together with its columns. Columns with more than 20,000 different values are left out. The same question always finds the same values.
+- **Finding values:** the different values of all text columns are kept in memory, so "Alameda" in a question is found together with its columns. Columns with more than 20,000 different values are left out. A name that isn't stored finds values spelled almost like it, if the first letter is right: "Batmann" finds "Batman". The same question always finds the same values.
 - **Truncated results:** a result cut at 1,000 rows or 5 MB is marked `truncated`, and the page says so.
 - **CSV files:** at most 10 MB and 100 columns, UTF-8, with a header row; commas, semicolons and tabs are recognised. The file becomes one table with columns of type integer, real or text.
 - **Feedback:** one verdict per run; sending another replaces it. A note has at most 500 characters.
@@ -273,11 +278,11 @@ The query that runs is generated from the checked syntax tree, not from the mode
 
 ### Model behaviour
 
-- Agents that call the model get structured output, checked with Pydantic. An invalid reply is asked for once more, and a second invalid reply counts as `MODEL_UNAVAILABLE`.
+- Agents that call the model get structured output, checked with Pydantic. The SQL writer is the exception: it replies with a sentence and a code block, because in JSON Gemini sometimes forgot to escape a double quote, which cut the query off there. An invalid reply is asked for once more, and a second invalid reply counts as `MODEL_UNAVAILABLE`.
 - A call times out after 30 seconds. Rate limits, server errors and timeouts are retried up to 3 times, after 2, 4 and 8 seconds. Then a live run fails with `MODEL_UNAVAILABLE`. A used-up daily quota or a refused key fails at once, because waiting doesn't help. The Gemini library's own retries are switched off, so every call is counted.
 - Calls go through Gemini's Interactions API with `store=false`, so Google keeps no conversation for later turns.
 - All calls stay below `MODEL_RPM` and `MODEL_RPD`. A visitor's call waits at most 30 seconds for a free place, an evaluation as long as it takes. After a restart, today's calls are counted again from the cache. Failed calls aren't in it, so Gemini's own "quota used up" reply is the final word.
-- The evaluation runner stops cleanly when the daily quota is used up. Starting it again continues the run. Gemini's daily quota resets at midnight Pacific time.
+- The evaluation runner stops cleanly when the daily quota is used up, or after 3 questions in a row without an answer from the model. An outage never counts as a wrong answer; an unusable reply does. Starting it again continues the run. A pass belongs to one Git commit: after a change to the code a new pass starts, which still takes every unchanged prompt's answer from the cache. Gemini's daily quota resets at midnight Pacific time.
 - Every valid response is cached, and equal prompts sent at the same time make one call. An evaluation pass uses its own `sample` number, so the three passes that measure consistency don't share responses, while setups in the same pass do.
 - The seconds and tokens of a cached response are the ones recorded in the original call.
 
@@ -472,6 +477,8 @@ It prints each step with its SQL, the first 10 rows and the cost. The run is sav
 
 ```bash
 uv run python scripts/download_bird.py                # all 11 databases and the questions
+uv run python -m eval.run --setup P,A --questions 20  # a quick look at 20 fixed questions
+uv run python -m eval.linking --questions 20          # what the schema linker saves and misses
 uv run python -m eval.run --setup E --sample 1        # one pass; start it again to continue
 uv run python -m eval.run --setup all --samples 3     # everything in the results tables
 uv run python -m eval.run --clarifier                 # the 40-question clarifier set
@@ -527,7 +534,7 @@ All use the same model and the same 500 questions:
 ### How scoring works
 
 - **A fair starting point:** setup P is how BIRD measured the models on its [baseline table](#published-results-for-context). It shows what the model can do alone, so the gain from the agents isn't confused with the strength of the model.
-- **Same rule as BIRD's scorer:** the rows of both queries are compared as sets, so row order and repeated rows don't matter. Both run on the read-only SQLite file, with BIRD's limit of 30 seconds.
+- **Same rule as BIRD's scorer:** the rows of both queries are compared as sets, so row order and repeated rows don't matter. Both run on the read-only SQLite file, the model's query with BIRD's limit of 30 seconds.
 - **No added row limit when scoring:** the query is scored without the `LIMIT 1000` that the safety layer adds, because a correct answer can be longer. Rules 1–3 and 6 still apply. A query that fails the safety layer counts as wrong.
 - **Clarifier in setup E:** nobody is there to answer. If the clarifier asks, the runner replies "Use the most likely meaning", and the run goes on.
 - **Clarifier set:** BIRD questions are written to be answerable, so 20 ambiguous and 20 clear hand-written questions measure whether the clarifier asks only when it should.
@@ -540,7 +547,8 @@ All use the same model and the same 500 questions:
 
 ```bash
 uv run pytest                      # everything except live model calls; needs Docker and the superhero database
-uv run pytest -m "not docker"      # fast tests only
+uv run pytest -m "not docker"      # without Docker
+uv run pytest -m "not slow"        # without scoring BIRD's 500 correct queries, about a minute
 uv run pytest tests/attacks        # the attack queries
 uv run pytest -m smoke             # 25 benchmark questions with recorded responses
 cd frontend && npm test            # frontend tests
@@ -679,8 +687,8 @@ Work from top to bottom. A step is done when its "Done when" check passes. Every
 | 5 | Model client: Gemini, structured output, cache, throttle, retries, fake model | The same prompt twice makes one call; a simulated rate limit is retried 3 times and then gives `MODEL_UNAVAILABLE` | ✅ Done: 509 tests in total. The tests run Google's real library against a local stand-in server. By default, that library retries failed calls by itself, unseen, which would have used up the free quota faster than the app counts, so this is switched off and tested. The first live try met a real outage: two timeouts and two 503 replies, then `ModelUnavailable`, as designed. A later try got a valid answer in 19.8 s, and the repeat came from the cache |
 | 6 | First graph: SQL writer and executor with the PostgreSQL checkpointer; runs and steps are saved | A real question on a sample database returns rows, and its steps are in `run_steps` | ✅ Done: 532 tests in total. Three real questions, one per sample database, each took one model call and 1.5–1.9 s. Two answers were right. In the third, the top 5 schools, two of the five rows were school districts without a school name: the query ran without an error and was still wrong, which is the case the verifier in step 10 is for. Checkpoints can't hold whole numbers beyond 64 bits, so those are passed on as text |
 | 7 | Fix loop: retries with the reason, empty results, best attempt | A scripted model that always fails gets exactly 3 retries, and the run ends as `may_be_wrong` or with the right error code | ✅ Done: 546 tests in total, one of which plays through all 81 sequences of four failures. With the live model, a query broken on purpose was repaired on the first retry. A misspelled name ("Batmann") was not: the writer repeated its query, because it can't see which names are stored. The schema linker's value search in step 9 is meant to help there. Until the verifier exists, a second empty result is accepted as the answer |
-| 8 | Evaluation runner and scorer; setups P and A | 20 questions run, stop halfway and continue without a repeated call; scoring BIRD's own correct SQL gives 500 of 500 | ⬜ To do |
-| 9 | Schema linker, setup B | On schemas over 40 columns the linked schema is at least 50% smaller for the 20 test questions, or the measured number is noted | ⬜ To do |
+| 8 | Evaluation runner and scorer; setups P and A | 20 questions run, stop halfway and continue without a repeated call; scoring BIRD's own correct SQL gives 500 of 500 | ✅ Done: 595 tests in total. BIRD's correct SQL scores 500 of 500 through the safety layer, in about a minute. With the live model, a pass killed after 15 of 20 questions made only the 5 missing calls when it was started again, and all 40 verdicts on model-written queries matched BIRD's own comparison. The first 20 questions of setup A also showed a bug: 3 queries were cut off at a double quote inside JSON. Since the writer replies with a code block, none of the 20 were |
+| 9 | Schema linker, setup B | On schemas over 40 columns the linked schema is at least 50% smaller for the 20 test questions, or the measured number is noted | ✅ Done: 623 tests in total. On the 16 of the 20 questions with a schema over 40 columns, the linked schema is 81% smaller (median; the smallest saving is 44%), and for 15 it holds every column that the correct SQL reads. The first version kept only the chosen columns: it saved 92%, but missed a needed column for 3 questions, although the tables were always right. That is why small tables are now kept whole; the limit of 20 columns was chosen after looking at these questions. Setups A and B each got 11 of 20 right, and B used slightly more tokens, because the linker needs a call of its own. The full evaluation has to show whether it earns its place |
 | 10 | Verifier and answer writer, chart choice, setup D | A wrong result is sent back with a specific reason; a chart never names a missing column | ⬜ To do |
 | 11 | Clarifier: pause and resume, restart recovery, setup E | A server killed while a run waits, and one killed while a run works, both finish the run after the restart; two answers sent together resume it once | ⬜ To do |
 | 12 | API: databases, schema, questions, runs, clarify, stream, session cookie, error format | Tests cover every status and error code so far; a reconnecting stream misses no event; another session gets `NOT_FOUND` | ⬜ To do |

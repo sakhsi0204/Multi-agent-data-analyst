@@ -96,6 +96,14 @@ async def test_sends_the_prompt_and_reads_the_reply(google) -> None:
     }
 
 
+async def test_a_plain_prompt_is_sent_without_instructions_or_format(google) -> None:
+    await google.model().generate(ModelRequest(None, "How many heroes?", None))
+    [(_, _, body)] = google.received
+    assert body["input"] == "How many heroes?"
+    assert "system_instruction" not in body
+    assert "response_format" not in body
+
+
 def error(code: str, message: str = "") -> str:
     return json.dumps({"error": {"code": code, "message": message}})
 
