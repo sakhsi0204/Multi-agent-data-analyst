@@ -23,5 +23,9 @@ def build_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
     graph.add_node(executor.NAME, executor.execute_sql)
     graph.add_edge(START, sql_writer.NAME)
     graph.add_edge(sql_writer.NAME, executor.NAME)
-    graph.add_edge(executor.NAME, END)
+    graph.add_conditional_edges(executor.NAME, _after_executor, [sql_writer.NAME, END])
     return graph.compile(checkpointer=checkpointer)
+
+
+def _after_executor(state: RunState) -> str:
+    return sql_writer.NAME if executor.needs_retry(state) else END

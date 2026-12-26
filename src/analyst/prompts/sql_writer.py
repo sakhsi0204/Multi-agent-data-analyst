@@ -2,9 +2,12 @@
 
 from collections.abc import Sequence
 
+from analyst.agents.state import Failure
 from analyst.databases.base import Table
 from analyst.prompts.blocks import DATA_NOTE, block, describe_schema
-from analyst.safety.checker import Dialect
+from analyst.safety.checker import MAX_LENGTH, Dialect
+
+MAX_REASON_LENGTH = 500
 
 RULES = """\
 You write one {database} query that answers a question about a database.
@@ -17,6 +20,8 @@ Rules:
 - Leave out empty values (NULL) when they would change a ranking or a calculation.
 - Add LIMIT only when the question asks for a number of rows, such as "top 5" or "the highest".
 {dialect}
+- <attempts> holds your earlier queries for this question, each with the problem that sent it back.
+  Write a query that solves the problem, and don't repeat an earlier mistake.
 - {data_note}
 
 Examples, from another database:
@@ -82,6 +87,14 @@ def system(dialect: Dialect) -> str:
     )
 
 
-def prompt(question: str, tables: Sequence[Table]) -> str:
+def prompt(question: str, tables: Sequence[Table], failures: Sequence[Failure] = ()) -> str:
     # The schema comes first: it stays the same between questions
-    return f"{block('schema', describe_schema(tables))}\n\n{block('question', question)}"
+    blocks = [block("schema", describe_schema(tables)), block("question", question)]
+    if failures:
+        attempts = (
+            f"Attempt {number}: {failure['sql'][:MAX_LENGTH]}\n"
+            f"Problem: {failure['reason'][:MAX_REASON_LENGTH]}"
+            for number, failure in enumerate(failures, 1)
+        )
+        blocks.append(block("attempts", "\n\n".join(attempts)))
+    return "\n\n".join(blocks)

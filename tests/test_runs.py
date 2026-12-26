@@ -2,6 +2,7 @@
 
 import asyncio
 import datetime
+import itertools
 import logging
 import sqlite3
 from collections.abc import AsyncIterator
@@ -10,6 +11,7 @@ import psycopg
 import pytest
 from psycopg_pool import AsyncConnectionPool
 
+from analyst.agents import executor
 from analyst.agents.graph import build_graph, create_checkpointer
 from analyst.agents.sql_writer import WrittenQuery
 from analyst.agents.state import RunContext
@@ -32,6 +34,10 @@ QUESTION = "Who lives in Oslo?"
 OSLO = WrittenQuery(
     plan="Filter customers by city.", sql="""SELECT name FROM customer WHERE "City" = 'Oslo'"""
 )
+
+WRONG = WrittenQuery(plan="Guess a column.", sql="SELECT nme FROM customer")
+UNSAFE = WrittenQuery(plan="Delete.", sql="DELETE FROM customer")
+EMPTY = WrittenQuery(plan="Filter by id.", sql="SELECT name FROM customer WHERE id = 99")
 
 
 @pytest.fixture
@@ -93,12 +99,12 @@ async def test_a_question_returns_rows_and_saves_its_steps(pool, database) -> No
     assert (run.attempts, run.model_calls, run.tokens) == (1, 1, 42)
     assert run.ms == sum(step.ms for step in steps)
 
-    writer, executor = steps
+    writer, execution = steps
     assert (writer.agent, writer.input_summary) == ("sql_writer", "2 tables, 7 columns")
     assert (writer.output_summary, writer.sql) == (OSLO.plan, OSLO.sql)
     assert (writer.model_calls, writer.tokens) == (1, 42)
-    assert (executor.agent, executor.output_summary) == ("executor", "2 rows")
-    assert (executor.sql, executor.error) == (run.final_sql, None)
+    assert (execution.agent, execution.output_summary) == ("executor", "2 rows")
+    assert (execution.sql, execution.error) == (run.final_sql, None)
 
     [request_sent] = model.requests
     assert QUESTION in request_sent.prompt
@@ -110,24 +116,143 @@ async def test_an_unsafe_query_is_shown_but_never_run(pool, shop, monkeypatch) -
         pytest.fail("the query reached the database")
 
     monkeypatch.setattr(shop, "_execute", fail)
-    unsafe = WrittenQuery(plan="Delete.", sql="DELETE FROM customer")
-    run, steps = await ask(Runner(pool, make_client(FakeModel([unsafe])), {"shop": shop}))
+    model = FakeModel([UNSAFE] * 5)
+    run, steps = await ask(Runner(pool, make_client(model), {"shop": shop}))
     assert (run.status, run.error_code, run.result) == ("failed", "UNSAFE_SQL", None)
-    assert (run.final_sql, run.attempts) == ("DELETE FROM customer", 1)
+    assert (run.final_sql, run.may_be_wrong) == (UNSAFE.sql, False)
     assert steps[-1].error == "Only SELECT is allowed, not DELETE."
 
 
-async def test_a_query_that_fails_gives_no_answer(pool, shop) -> None:
-    wrong = WrittenQuery(plan="Guess.", sql="SELECT nme FROM customer")
-    run, steps = await ask(Runner(pool, make_client(FakeModel([wrong])), {"shop": shop}))
-    assert (run.status, run.error_code, run.attempts) == ("failed", "NO_ANSWER", 1)
-    assert "nme" in steps[-1].error
+# The fix loop
 
 
-async def test_no_rows_is_a_result(pool, shop) -> None:
-    nobody = WrittenQuery(plan="Filter.", sql="SELECT name FROM customer WHERE id = 99")
-    run, steps = await ask(Runner(pool, make_client(FakeModel([nobody])), {"shop": shop}))
-    assert (run.status, run.result["rows"], steps[-1].output_summary) == ("done", [], "0 rows")
+async def test_a_model_that_always_fails_gets_exactly_3_retries(pool, shop) -> None:
+    model = FakeModel([WRONG] * 10)
+    run, steps = await ask(Runner(pool, make_client(model), {"shop": shop}))
+    assert len(model.requests) == 4
+    assert (run.status, run.error_code, run.attempts) == ("failed", "NO_ANSWER", 4)
+    assert (run.model_calls, run.tokens, run.final_sql) == (4, 40, WRONG.sql)
+    assert [step.agent for step in steps] == ["sql_writer", "executor"] * 4
+    assert all("nme" in step.error for step in steps[1::2])
+    assert steps[6].input_summary.endswith(", attempt 4")
+
+
+async def test_the_writer_sees_every_earlier_query_with_its_problem(pool, shop) -> None:
+    model = FakeModel([WRONG, UNSAFE, OSLO])
+    run, _ = await ask(Runner(pool, make_client(model), {"shop": shop}))
+    assert (run.status, run.attempts, run.may_be_wrong) == ("done", 3, False)
+    assert run.result["rows"] == [["Ada"], ["Cy"]]
+
+    first, second, third = (request.prompt for request in model.requests)
+    assert "<attempts>" not in first
+    assert f"Attempt 1: {WRONG.sql}\nProblem: no such column: nme" in second
+    assert "Attempt 2" not in second
+    assert f"Attempt 1: {WRONG.sql}" in third
+    assert f"Attempt 2: {UNSAFE.sql}\nProblem: Only SELECT is allowed" in third
+
+
+async def test_the_first_empty_result_goes_back_and_can_be_fixed(pool, shop) -> None:
+    model = FakeModel([EMPTY, OSLO])
+    run, steps = await ask(Runner(pool, make_client(model), {"shop": shop}))
+    assert (run.result["rows"], run.attempts) == ([["Ada"], ["Cy"]], 2)
+    assert steps[1].output_summary == "0 rows"
+    assert steps[1].error.startswith("The query ran but returned no rows.")
+    assert "returned no rows" in model.requests[1].prompt
+
+
+async def test_a_second_empty_result_is_accepted(pool, shop) -> None:
+    model = FakeModel([EMPTY, EMPTY])
+    run, steps = await ask(Runner(pool, make_client(model), {"shop": shop}))
+    assert (run.status, run.attempts, run.may_be_wrong) == ("done", 2, False)
+    assert run.result == {"columns": ["name"], "rows": [], "truncated": False}
+    assert (steps[-1].output_summary, steps[-1].error) == ("0 rows", None)
+
+
+async def test_when_retries_run_out_the_best_attempt_is_shown(pool, shop) -> None:
+    run, _ = await ask(
+        Runner(pool, make_client(FakeModel([WRONG, EMPTY, WRONG, UNSAFE])), {"shop": shop})
+    )
+    assert (run.status, run.error_code, run.may_be_wrong) == ("done", None, True)
+    assert (run.result["rows"], run.attempts) == ([], 4)
+    assert "99" in run.final_sql  # the query that ran, not the last one
+
+
+async def test_every_sequence_of_failures_ends_as_the_rules_say(pool, shop) -> None:
+    def expected(sequence) -> tuple:
+        for number, query in enumerate(sequence, 1):
+            if query is EMPTY and EMPTY in sequence[: number - 1]:
+                return "done", None, number, False
+        if EMPTY in sequence:
+            return "done", None, 4, True
+        return "failed", "UNSAFE_SQL" if sequence[-1] is UNSAFE else "NO_ANSWER", 4, False
+
+    async def outcome(sequence) -> tuple:
+        run, _ = await ask(Runner(pool, make_client(FakeModel(sequence)), {"shop": shop}))
+        return run.status, run.error_code, run.attempts, run.may_be_wrong
+
+    sequences = list(itertools.product([EMPTY, WRONG, UNSAFE], repeat=4))
+    outcomes = await asyncio.gather(*map(outcome, sequences))
+    assert outcomes == [expected(sequence) for sequence in sequences]
+
+
+@pytest.mark.parametrize(
+    ("best", "latest", "better"),
+    [
+        (None, None, None),
+        (None, [], []),
+        ([], None, []),
+        ([1], None, [1]),
+        ([1], [], [1]),  # rows are worth more than a later empty result
+        ([], [2], [2]),
+        ([1], [2], [2]),  # of two results with rows, the later one
+    ],
+)
+async def test_the_best_attempt_is_the_latest_with_rows(best, latest, better) -> None:
+    def result(rows):
+        return None if rows is None else {"rows": rows}
+
+    assert executor._better(result(best), result(latest)) == result(better)
+
+
+async def test_a_model_outage_during_a_retry_ends_the_run(pool, shop) -> None:
+    model = FakeModel([WRONG, ModelUnavailable("Too many questions at the moment.")])
+    run, steps = await ask(Runner(pool, make_client(model), {"shop": shop}))
+    assert (run.status, run.error_code, run.attempts) == ("failed", "MODEL_UNAVAILABLE", 1)
+    assert len(steps) == 3
+
+
+async def test_an_interrupted_retry_keeps_the_count(pool, shop) -> None:
+    """Stopped after 2 failures and continued: 2 more attempts, not 4."""
+    reached = asyncio.Event()
+
+    class Hanging(FakeModel):
+        async def generate(self, request):
+            if len(self.requests) == 2:
+                reached.set()
+                await asyncio.sleep(60)
+            return await super().generate(request)
+
+    runner = Runner(pool, make_client(Hanging([WRONG] * 4)), {"shop": shop})
+    run_id = await runner.start("session", "shop", QUESTION)
+    work = asyncio.create_task(runner.work(run_id))
+    await asyncio.wait_for(reached.wait(), 10)
+    work.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await work
+
+    async def save_step(number, step):
+        pass
+
+    model = FakeModel([WRONG] * 10)
+    state = await build_graph(create_checkpointer(pool)).ainvoke(
+        None,
+        {"configurable": {"thread_id": run_id}},
+        context=RunContext(shop, make_client(model), save_step),
+    )
+    assert (len(model.requests), len(state["failures"]), state["steps"]) == (2, 4, 8)
+
+
+# Failures outside the query
 
 
 async def test_a_model_outage_ends_the_run(pool, shop) -> None:

@@ -21,10 +21,12 @@ async def write_sql(state: RunState, runtime: Runtime[RunContext]) -> RunState:
     step = state["steps"] + 1
     tables = await context.database.tables()
     seen = f"{len(tables)} tables, {sum(len(table.columns) for table in tables)} columns"
+    if state["failures"]:
+        seen += f", attempt {len(state['failures']) + 1}"
     try:
         answer = await context.model.ask(
             sql_writer.system(context.database.dialect),
-            sql_writer.prompt(state["question"], tables),
+            sql_writer.prompt(state["question"], tables, state["failures"]),
             WrittenQuery,
             context.sample,
         )

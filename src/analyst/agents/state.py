@@ -8,6 +8,13 @@ from analyst.databases.base import Database
 from analyst.llm.client import ModelClient
 
 
+class Failure(TypedDict):
+    """An attempt that was sent back to the SQL writer."""
+
+    sql: str
+    reason: str
+
+
 class RunState(TypedDict, total=False):
     """Saved as a checkpoint after every step. Only plain values, so any version can read it."""
 
@@ -15,10 +22,12 @@ class RunState(TypedDict, total=False):
     steps: int  # finished steps
     plan: str
     sql: str
-    # Outcome of the last query: a result, or an error with its reason
-    result: dict[str, Any] | None
-    error: str | None
-    unsafe: bool  # the error came from the safety layer
+    result: dict[str, Any] | None  # of the last query; None if it didn't run
+    unsafe: bool  # the safety layer refused the last query
+    problem: str | None  # why the last query isn't good enough; None if it is
+    failures: list[Failure]  # every query with a problem, oldest first
+    # The latest result with rows, or else the latest result: shown if the retries run out
+    best: dict[str, Any] | None
 
 
 @dataclass(frozen=True)

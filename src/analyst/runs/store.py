@@ -22,6 +22,7 @@ class Run:
     final_sql: str | None
     result: dict[str, Any] | None  # columns, rows, truncated
     attempts: int
+    may_be_wrong: bool
     error_code: str | None
     model: str
     model_calls: int
@@ -50,7 +51,7 @@ class RunStore:
         ):
             await cursor.execute(
                 "SELECT id, session_id, database_id, question, status, final_sql, result, attempts,"
-                " error_code, model, model_calls, tokens, ms FROM runs WHERE id = %s",
+                " may_be_wrong, error_code, model, model_calls, tokens, ms FROM runs WHERE id = %s",
                 [run_id],
             )
             return await cursor.fetchone()
@@ -97,11 +98,13 @@ class RunStore:
         error_code: str | None = None,
         final_sql: str | None = None,
         result: dict[str, Any] | None = None,
+        may_be_wrong: bool = False,
     ) -> None:
         """End a running run: failed if there is an error code, done otherwise."""
         async with self._pool.connection() as connection:
             await connection.execute(
                 "UPDATE runs SET status = %s, error_code = %s, final_sql = %s, result = %s,"
+                " may_be_wrong = %s,"
                 " (attempts, model_calls, tokens, ms) = ("
                 "  SELECT count(*) FILTER (WHERE agent = %s), coalesce(sum(model_calls), 0),"
                 "         coalesce(sum(tokens), 0), coalesce(sum(ms), 0)"
@@ -112,6 +115,7 @@ class RunStore:
                     error_code,
                     final_sql,
                     None if result is None else Jsonb(result),
+                    may_be_wrong,
                     executor.NAME,
                     run_id,
                 ],

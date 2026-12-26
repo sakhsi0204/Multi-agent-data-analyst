@@ -58,17 +58,21 @@ class Runner:
             self._databases[run.database_id], self._model, partial(self.store.save_step, run_id)
         )
         return await self._graph.ainvoke(
-            {"question": run.question, "steps": 0},
+            {"question": run.question, "steps": 0, "failures": []},
             {"configurable": {"thread_id": run_id}},
             context=context,
             durability="sync",  # the next step starts only after the checkpoint is saved
         )
 
     async def _save_outcome(self, run_id: str, state: RunState) -> None:
-        if state["error"]:
-            # The query is shown to the user, but it never ran or didn't work
+        # A problem that is still there means that the retries ran out
+        gave_up = state["problem"] is not None
+        shown = state["best"] if gave_up else state["result"]
+        if shown is None:
+            # The last query is shown to the user, but it never ran or didn't work
             code = "UNSAFE_SQL" if state["unsafe"] else "NO_ANSWER"
             await self.store.finish(run_id, code, state["sql"])
         else:
-            result = dict(state["result"])
-            await self.store.finish(run_id, None, result.pop("sql"), result)
+            result = dict(shown)
+            sql = result.pop("sql")
+            await self.store.finish(run_id, None, sql, result, may_be_wrong=gave_up)
