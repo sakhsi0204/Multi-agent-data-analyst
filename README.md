@@ -144,7 +144,8 @@ multi-agent-data-analyst/
 │   └── results/           # one JSON file per evaluation run
 ├── scripts/
 │   ├── download_bird.py   # fetches BIRD into data/ (never committed)
-│   └── load_demo.py       # copies three BIRD databases into PostgreSQL
+│   ├── load_demo.py       # copies three BIRD databases into PostgreSQL
+│   └── ask.py             # asks one question from the command line and shows each step
 ├── tests/                 # unit, graph, API, read-only, injection, durability
 │   └── attacks/           # the attack-query list
 ├── docker/postgres/       # creates both databases and the read-only user
@@ -201,10 +202,10 @@ Times are stored in UTC, durations as whole milliseconds and token counts as int
 | Table | Key fields | Purpose |
 |---|---|---|
 | `runs` | id, session_id, database_id, previous_run_id, question, status (`running`, `waiting`, `done`, `failed`), clarification (jsonb: question, options, answer), final_sql, result (jsonb: columns, rows, truncated), answer, chart (jsonb), attempts, may_be_wrong, error_code, model, model_calls, tokens, ms, created_at | One row per question |
-| `run_steps` | run_id + step (unique), agent, input_summary, output_summary, sql, error, tokens, ms, created_at | One row per agent step; feeds the event stream and the attempt history |
+| `run_steps` | run_id + step (unique), agent, input_summary, output_summary, sql, error, model_calls, tokens, ms, created_at | One row per agent step; feeds the event stream and the attempt history. A run's totals are the sums of its steps |
 | `uploads` | id, session_id, name, file_path, size_bytes, created_at, expires_at | One row per uploaded CSV |
 | `feedback` | id, run_id (unique), correct (yes/no), note, question, final_sql, created_at | One verdict per run. Question and SQL are copied, so a wrong answer can be reviewed after its run is deleted |
-| `llm_cache` | prompt_hash + model + sample (unique; sample 0 is the demo, 1–3 are evaluation passes), purpose (`demo`, `eval`), response (jsonb), tokens, ms, created_at | Stored model responses. The hash covers the prompt and all model settings |
+| `llm_cache` | prompt_hash + model + sample (unique; sample 0 is the demo, 1–3 are evaluation passes), purpose (`demo`, `eval`), response (jsonb), calls (1–2), tokens, ms, created_at | Stored model responses. The hash covers the prompt, the reply's schema and all model settings |
 | `eval_runs` | id, setup (`P`, `A`–`E`), dataset_commit, model, sample (1–3), git_commit, started_at, finished_at, correct_simple, correct_moderate, correct_challenging, median_tokens, median_calls, median_ms, limits_hit (jsonb) | One pass of a setup over the questions |
 | `eval_items` | eval_run_id + question_id (unique), first_sql, first_correct, predicted_sql, correct, attempts, unsafe_attempts, model_calls, tokens, ms | One row per question in a pass |
 
@@ -212,7 +213,7 @@ Times are stored in UTC, durations as whole milliseconds and token counts as int
 
 Migrations run each time the container starts, before the app does. A migration that has been pushed is never edited; changes go in a new one.
 
-LangGraph creates its own checkpoint tables; the run ID is the `thread_id`.
+LangGraph's own checkpoint tables are created in the same start-up step; the run ID is the `thread_id`. A checkpoint is saved before the next step starts, and it can bring back only plain values, never objects of any class.
 
 ---
 
@@ -271,10 +272,12 @@ The query that runs is generated from the checked syntax tree, not from the mode
 
 ### Model behaviour
 
-- Agents that call the model get structured output, checked with Pydantic. An invalid reply is asked for once more.
-- A call times out after 30 seconds. Rate limits and server errors are retried up to 3 times, after 2, 4 and 8 seconds. Then a live run fails with `MODEL_UNAVAILABLE`.
-- The evaluation runner keeps below `MODEL_RPM` and `MODEL_RPD`, and stops cleanly when the daily quota is used up. Starting it again continues the run. Gemini's daily quota resets at midnight Pacific time.
-- Every response is cached. An evaluation pass uses its own `sample` number, so the three passes that measure consistency don't share responses, while setups in the same pass do.
+- Agents that call the model get structured output, checked with Pydantic. An invalid reply is asked for once more, and a second invalid reply counts as `MODEL_UNAVAILABLE`.
+- A call times out after 30 seconds. Rate limits, server errors and timeouts are retried up to 3 times, after 2, 4 and 8 seconds. Then a live run fails with `MODEL_UNAVAILABLE`. A used-up daily quota or a refused key fails at once, because waiting doesn't help. The Gemini library's own retries are switched off, so every call is counted.
+- Calls go through Gemini's Interactions API with `store=false`, so Google keeps no conversation for later turns.
+- All calls stay below `MODEL_RPM` and `MODEL_RPD`. A visitor's call waits at most 30 seconds for a free place, an evaluation as long as it takes. After a restart, today's calls are counted again from the cache. Failed calls aren't in it, so Gemini's own "quota used up" reply is the final word.
+- The evaluation runner stops cleanly when the daily quota is used up. Starting it again continues the run. Gemini's daily quota resets at midnight Pacific time.
+- Every valid response is cached, and equal prompts sent at the same time make one call. An evaluation pass uses its own `sample` number, so the three passes that measure consistency don't share responses, while setups in the same pass do.
 - The seconds and tokens of a cached response are the ones recorded in the original call.
 
 ### Cleanup
@@ -456,6 +459,14 @@ The shape of the result, with illustrative values:
 - **A request to change data**, such as "delete all schools", never changes anything: only a `SELECT` can run.
 - **The same question again** starts a new run, but identical prompts are answered from the cache.
 
+### Ask from the command line
+
+```bash
+uv run python scripts/ask.py superhero "How many superheroes have blue eyes?"
+```
+
+It prints each step with its SQL, the first 10 rows and the cost. The run is saved like any other.
+
 ### Run an evaluation
 
 ```bash
@@ -539,6 +550,7 @@ cd frontend && npm test            # frontend tests
 | Unit | pytest | Each agent's prompt building and output parsing; chart choice; CSV import; no secret in prompts or logs (invariant 6) |
 | Safety | pytest, 100+ attack queries | Every forbidden statement, stacked query, system table, forbidden function and comment trick is rejected before a database is reached (invariant 1) |
 | Read-only database | pytest on real SQLite and PostgreSQL | Writes fail at the database even if the safety layer is bypassed (invariant 2) |
+| Model client | pytest; Google's library against a local stand-in server; real PostgreSQL cache | One call for equal prompts, the retries and their waits, call limits, and no key or prompt in logs (invariant 6) |
 | Prompt injection | Poisoned CSVs and table values, with a fake model that obeys them | Instructions hidden in data never make an unsafe query run (invariant 5) |
 | Agent graph | pytest with a fake model that returns scripted answers | Routing, the limit of 3 retries, pausing and resuming (invariants 3 and 4) |
 | Durability | A separate server process, killed while a run waits and while one works | The run resumes from its checkpoint after the restart (invariant 4) |
@@ -663,8 +675,8 @@ Work from top to bottom. A step is done when its "Done when" check passes. Every
 | 2 | App tables with Alembic; `download_bird.py` and `load_demo.py` | Migrations run on an empty database; the three sample databases have the same row counts in PostgreSQL as in SQLite | ✅ Done: 50 tests in total. All 533,812 rows in 26 tables match, and so do the number of values and of different values in each of the 214 columns. The app uses plain SQL, so the migrations are the only description of the tables |
 | 3 | Safety layer: rules 1–4, with the attack list | More than 100 attack queries are rejected in both dialects, and every correct BIRD query of the 500 is accepted | ✅ Done: 413 tests in total. BIRD's 500 correct PostgreSQL queries are accepted too. sqlglot can change a query when it writes it back, so the results were compared as well: all 500 SQLite queries return the same rows in the same order as before the check. About 235,000 randomly mutated queries found no way around the rules |
 | 4 | Read-only connections, 10-second limit, 5 MB limit, schema reader, value search | Writes fail on real SQLite and PostgreSQL with the safety layer bypassed; a slow query is cancelled after 10 seconds | ✅ Done: 461 tests in total. SQLite has three locks of its own: a read-only file, `query_only`, and a list of allowed actions. For the sample databases the schema is read in at most 0.2 s and the value index built in at most 0.9 s, once per start |
-| 5 | Model client: Gemini, structured output, cache, throttle, retries, fake model | The same prompt twice makes one call; a simulated rate limit is retried 3 times and then gives `MODEL_UNAVAILABLE` | ⬜ To do |
-| 6 | First graph: SQL writer and executor with the PostgreSQL checkpointer; runs and steps are saved | A real question on a sample database returns rows, and its steps are in `run_steps` | ⬜ To do |
+| 5 | Model client: Gemini, structured output, cache, throttle, retries, fake model | The same prompt twice makes one call; a simulated rate limit is retried 3 times and then gives `MODEL_UNAVAILABLE` | ✅ Done: 509 tests in total. The tests run Google's real library against a local stand-in server. By default, that library retries failed calls by itself, unseen, which would have used up the free quota faster than the app counts, so this is switched off and tested. The first live try met a real outage: two timeouts and two 503 replies, then `ModelUnavailable`, as designed. A later try got a valid answer in 19.8 s, and the repeat came from the cache |
+| 6 | First graph: SQL writer and executor with the PostgreSQL checkpointer; runs and steps are saved | A real question on a sample database returns rows, and its steps are in `run_steps` | ✅ Done: 532 tests in total. Three real questions, one per sample database, each took one model call and 1.5–1.9 s. Two answers were right. In the third, the top 5 schools, two of the five rows were school districts without a school name: the query ran without an error and was still wrong, which is the case the verifier in step 10 is for. Checkpoints can't hold whole numbers beyond 64 bits, so those are passed on as text |
 | 7 | Fix loop: retries with the reason, empty results, best attempt | A scripted model that always fails gets exactly 3 retries, and the run ends as `may_be_wrong` or with the right error code | ⬜ To do |
 | 8 | Evaluation runner and scorer; setups P and A | 20 questions run, stop halfway and continue without a repeated call; scoring BIRD's own correct SQL gives 500 of 500 | ⬜ To do |
 | 9 | Schema linker, setup B | On schemas over 40 columns the linked schema is at least 50% smaller for the 20 test questions, or the measured number is noted | ⬜ To do |

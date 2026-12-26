@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlalchemy
 from alembic import command
 from alembic.config import Config
+from langgraph.checkpoint.postgres import PostgresSaver
 
 from analyst.config import Settings
 
@@ -22,13 +23,18 @@ def create_engine(database_url: str) -> sqlalchemy.Engine:
 
 
 def migrate(database_url: str, wait_seconds: float = WAIT_SECONDS) -> None:
-    """Run all missing migrations in one transaction, so a failed one changes nothing."""
+    """Run all missing migrations in one transaction, so a failed one changes nothing.
+
+    LangGraph then brings its own checkpoint tables up to date.
+    """
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS).replace("%", "%%"))
     connection = connect(create_engine(database_url), wait_seconds)
     with connection, connection.begin():
         config.attributes["connection"] = connection
         command.upgrade(config, "head")
+    with PostgresSaver.from_conn_string(database_url) as checkpointer:
+        checkpointer.setup()
 
 
 def connect(engine: sqlalchemy.Engine, wait_seconds: float) -> sqlalchemy.Connection:

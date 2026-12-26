@@ -30,6 +30,11 @@ def test_migrations_run_on_an_empty_database_and_again(empty_database) -> None:
             "llm_cache",
             "eval_runs",
             "eval_items",
+            # LangGraph's own
+            "checkpoint_migrations",
+            "checkpoints",
+            "checkpoint_blobs",
+            "checkpoint_writes",
         }
 
 

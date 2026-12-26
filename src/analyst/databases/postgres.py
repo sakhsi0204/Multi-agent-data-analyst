@@ -23,6 +23,9 @@ from analyst.databases.base import (
 from analyst.databases.values import MAX_DISTINCT, ValueIndex
 from analyst.safety.checker import CheckedQuery, Dialect
 
+# One schema each in the demo database
+SAMPLES = ("california_schools", "formula_1", "superhero")
+
 # Error classes that say something about the server, not about the query:
 # connection lost, server shutting down, too many connections
 SERVER_PROBLEMS = ("08", "57P", "53")
@@ -175,3 +178,7 @@ class PostgresDatabase(Database):
                     if len(values) <= MAX_DISTINCT:
                         index.add(table.name, column.name, sorted(value for (value,) in values))
         return index
+
+
+def sample_databases(pool: AsyncConnectionPool) -> dict[str, Database]:
+    return {name: PostgresDatabase(name, pool, name) for name in SAMPLES}

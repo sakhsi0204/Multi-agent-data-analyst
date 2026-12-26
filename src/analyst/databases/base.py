@@ -131,10 +131,12 @@ class ResultBuilder:
 
 def json_value(value: Any) -> Any:
     """Turn a database value into one that JSON can hold, and that people can read."""
-    if value is None or isinstance(value, (bool, int, str)):
+    if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, decimal.Decimal) and value.is_finite():
-        return int(value) if value == value.to_integral_value() else float(value)
+        value = int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, int):
+        return value if abs(value) < 2**63 else str(value)  # checkpoints hold 64-bit numbers
     if isinstance(value, float) and math.isfinite(value):
         return value
     if isinstance(value, datetime.datetime):

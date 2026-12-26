@@ -1,6 +1,8 @@
 """Settings, read from environment variables or a local .env file."""
 
-from pydantic import SecretStr
+from typing import Literal
+
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,3 +13,13 @@ class Settings(BaseSettings):
     )
 
     app_database_url: SecretStr
+
+    # The sample databases, opened by the read-only user
+    demo_database_url: SecretStr | None = None
+
+    # Empty until a key is set: the app then starts, but can't answer questions
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = "gemini-helium"
+    gemini_thinking_level: Literal["minimal", "low", "medium", "high", "xhigh"] = "low"
+    model_rpm: int = Field(default=10, ge=1)
+    model_rpd: int = Field(default=250, ge=1)

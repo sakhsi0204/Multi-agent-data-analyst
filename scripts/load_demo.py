@@ -16,8 +16,8 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from analyst.databases.descriptions import read_descriptions
+from analyst.databases.postgres import SAMPLES
 
-SAMPLES = ("california_schools", "formula_1", "superhero")
 DATABASES = Path(__file__).parent.parent / "data" / "bird" / "databases"
 
 
