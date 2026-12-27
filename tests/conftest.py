@@ -55,11 +55,13 @@ def client(postgres: Postgres) -> Iterator[TestClient]:
 
 
 @pytest.fixture(autouse=True)
-def no_settings_from_this_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_settings_from_this_computer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Tests must not depend on a developer's own environment."""
     example = (Path(__file__).parent.parent / ".env.example").read_text()
     for name in re.findall(r"^([A-Z_]+)=", example, re.MULTILINE):
         monkeypatch.delenv(name, raising=False)
+    # The app cleans up its upload folder, so it must never see the real one
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
 
 
 @pytest.fixture

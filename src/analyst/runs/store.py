@@ -4,12 +4,14 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
+from psycopg import AsyncConnection
 from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from analyst.agents import executor
-from analyst.agents.state import Step
+from analyst.agents.state import Clarification, Step
+from analyst.runs.changes import Changes
 
 
 @dataclass(frozen=True)
@@ -19,8 +21,11 @@ class Run:
     database_id: str
     question: str
     status: str
+    clarification: Clarification | None
     final_sql: str | None
     result: dict[str, Any] | None  # columns, rows, truncated
+    answer: str | None
+    chart: dict[str, str] | None  # type, x, y
     attempts: int
     may_be_wrong: bool
     error_code: str | None
@@ -30,9 +35,22 @@ class Run:
     ms: int
 
 
+@dataclass(frozen=True)
+class Progress:
+    """What the event stream needs to know. All of it was true at the same moment."""
+
+    status: str
+    clarification: Clarification | None
+    error_code: str | None
+    steps: list[Step]
+
+
 class RunStore:
+    """Every method that changes a run tells its event streams."""
+
     def __init__(self, pool: AsyncConnectionPool) -> None:
         self._pool = pool
+        self.changes = Changes()
 
     async def create(self, session_id: str, database_id: str, question: str, model: str) -> str:
         run_id = f"r_{secrets.token_hex(16)}"
@@ -50,11 +68,32 @@ class RunStore:
             connection.cursor(row_factory=class_row(Run)) as cursor,
         ):
             await cursor.execute(
-                "SELECT id, session_id, database_id, question, status, final_sql, result, attempts,"
-                " may_be_wrong, error_code, model, model_calls, tokens, ms FROM runs WHERE id = %s",
+                "SELECT id, session_id, database_id, question, status, clarification, final_sql,"
+                " result, answer, chart, attempts, may_be_wrong, error_code, model, model_calls,"
+                " tokens, ms FROM runs WHERE id = %s",
                 [run_id],
             )
             return await cursor.fetchone()
+
+    async def belongs_to(self, run_id: str, session_id: str) -> bool:
+        """Also False for a run that has expired but isn't deleted yet."""
+        async with self._pool.connection() as connection:
+            rows = await connection.execute(
+                "SELECT 1 FROM runs WHERE id = %s AND session_id = %s"
+                " AND created_at > now() - interval '24 hours'",
+                [run_id, session_id],
+            )
+            return await rows.fetchone() is not None
+
+    async def progress(self, run_id: str) -> Progress | None:
+        async with self._pool.connection() as connection, connection.transaction():
+            # Both queries see the same moment, or a step could be counted without its question
+            await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            rows = await connection.execute(
+                "SELECT status, clarification, error_code FROM runs WHERE id = %s", [run_id]
+            )
+            run = await rows.fetchone()
+            return run and Progress(*run, await self._steps(connection, run_id))
 
     async def save_step(self, run_id: str, number: int, step: Step) -> None:
         """Save a step. After a restart the interrupted step runs again and replaces its row."""
@@ -79,18 +118,50 @@ class RunStore:
                     step.ms,
                 ],
             )
+        self.changes.notify(run_id)
 
     async def steps(self, run_id: str) -> list[Step]:
-        async with (
-            self._pool.connection() as connection,
-            connection.cursor(row_factory=class_row(Step)) as cursor,
-        ):
+        async with self._pool.connection() as connection:
+            return await self._steps(connection, run_id)
+
+    async def _steps(self, connection: AsyncConnection, run_id: str) -> list[Step]:
+        async with connection.cursor(row_factory=class_row(Step)) as cursor:
             await cursor.execute(
                 "SELECT agent, input_summary, output_summary, sql, error, model_calls, tokens, ms"
                 " FROM run_steps WHERE run_id = %s ORDER BY step",
                 [run_id],
             )
             return await cursor.fetchall()
+
+    async def running(self) -> list[str]:
+        """The runs that a stopped server left behind, oldest first."""
+        async with self._pool.connection() as connection:
+            rows = await connection.execute(
+                "SELECT id FROM runs WHERE status = 'running'"
+                " AND created_at > now() - interval '24 hours' ORDER BY created_at, id"
+            )
+            return [run_id for (run_id,) in await rows.fetchall()]
+
+    async def wait(self, run_id: str, clarification: Clarification) -> None:
+        """Pause a running run until its question is answered."""
+        async with self._pool.connection() as connection:
+            await connection.execute(
+                "UPDATE runs SET status = 'waiting', clarification = %s"
+                " WHERE id = %s AND status = 'running'",
+                [Jsonb(clarification), run_id],
+            )
+        self.changes.notify(run_id)
+
+    async def answer(self, run_id: str, answer: str) -> bool:
+        """Save the user's answer. False if the run isn't waiting, so only one answer counts."""
+        async with self._pool.connection() as connection:
+            updated = await connection.execute(
+                "UPDATE runs SET status = 'running', clarification = clarification || %s"
+                " WHERE id = %s AND status = 'waiting'",
+                [Jsonb({"answer": answer}), run_id],
+            )
+        self.changes.notify(run_id)
+        return updated.rowcount == 1
 
     async def finish(
         self,
@@ -99,12 +170,14 @@ class RunStore:
         final_sql: str | None = None,
         result: dict[str, Any] | None = None,
         may_be_wrong: bool = False,
+        answer: str | None = None,
+        chart: dict[str, str] | None = None,
     ) -> None:
         """End a running run: failed if there is an error code, done otherwise."""
         async with self._pool.connection() as connection:
             await connection.execute(
                 "UPDATE runs SET status = %s, error_code = %s, final_sql = %s, result = %s,"
-                " may_be_wrong = %s,"
+                " may_be_wrong = %s, answer = %s, chart = %s,"
                 " (attempts, model_calls, tokens, ms) = ("
                 "  SELECT count(*) FILTER (WHERE agent = %s), coalesce(sum(model_calls), 0),"
                 "         coalesce(sum(tokens), 0), coalesce(sum(ms), 0)"
@@ -116,7 +189,10 @@ class RunStore:
                     final_sql,
                     None if result is None else Jsonb(result),
                     may_be_wrong,
+                    answer,
+                    None if chart is None else Jsonb(chart),
                     executor.NAME,
                     run_id,
                 ],
             )
+        self.changes.notify(run_id)

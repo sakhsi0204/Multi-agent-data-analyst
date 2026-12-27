@@ -9,6 +9,8 @@ from psycopg_pool import AsyncConnectionPool, PoolTimeout
 logger = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 2
+RETRY_SECONDS = 2
+POOL_TIMEOUT_SECONDS = 10  # how long a request waits for a connection
 
 
 def create_pool(database_url: str) -> AsyncConnectionPool:
@@ -18,10 +20,16 @@ def create_pool(database_url: str) -> AsyncConnectionPool:
         min_size=1,
         max_size=5,
         open=False,
+        timeout=POOL_TIMEOUT_SECONDS,
         # Replace connections that died, for example after a database restart
         check=AsyncConnectionPool.check_connection,
         kwargs={"connect_timeout": TIMEOUT_SECONDS},
     )
+
+
+async def wait_until_reachable(pool: AsyncConnectionPool) -> None:
+    while not await is_reachable(pool):
+        await asyncio.sleep(RETRY_SECONDS)
 
 
 async def is_reachable(pool: AsyncConnectionPool) -> bool:

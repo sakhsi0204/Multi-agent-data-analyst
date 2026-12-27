@@ -68,11 +68,11 @@ flowchart LR
 | Agent | Job | Input | Output | Tools |
 |---|---|---|---|---|
 | Schema linker | Pick the tables and columns the question needs, so the prompt stays small | Question, full schema in a compact form, stored values that match the question | Short list of tables and columns; the joins between them are added by code | Schema reader, value search |
-| Clarifier | Decide whether the question is ambiguous; if so, ask one short question | Question, linked schema | "Clear", or a question with 2–4 suggested answers | None |
+| Clarifier | Decide whether the question is ambiguous; if so, ask one short question | Question, linked schema, matching values | "Clear", or a question with 2–4 suggested answers | None |
 | SQL writer | Write one query | Question, linked schema (the full one on a retry), matching values, any clarification, 3 fixed examples per SQL dialect, any earlier failure | SQL and a one-line plan | None |
 | Executor and fixer | Check the query, run it, and send failures back with the reason. Plain code, no model call | SQL | Rows, or an error with its reason | Safety layer, read-only database |
-| Verifier | Check that the result answers the question: right columns, sensible row count, units | Question, SQL, first 20 rows | Pass, or a specific problem to fix | None |
-| Answer writer | Explain the result and choose a chart | Question, first 50 rows | Short answer, chart settings | None |
+| Verifier | Check that the result answers the question: right columns, sensible row count, units. Odd data are not a mistake | Question, matching values, SQL, first 20 rows | Pass, or a specific problem to fix | None |
+| Answer writer | Explain the result and suggest the columns of a chart; code checks them and picks the type | Question, first 50 rows | Short answer, chart settings | None |
 
 An agent that adds nothing in the [ablation study](#ablations) is removed.
 
@@ -96,7 +96,7 @@ An agent that adds nothing in the [ablation study](#ablations) is removed.
 | Language | Python 3.12, TypeScript 7.1 |
 | Agents | LangGraph 1.3, langgraph-checkpoint-postgres 3.3 |
 | Model | Gemini API (free tier) through google-genai 3.12; default model `gemini-helium` |
-| API | FastAPI 0.168, Pydantic 2.14, Uvicorn 0.58, sse-starlette 4.0 |
+| API | FastAPI 0.168, Pydantic 2.14, Uvicorn 0.58, python-multipart 0.0.37 for uploads |
 | SQL safety | sqlglot 30 |
 | Databases | PostgreSQL 18 (app and samples), SQLite (uploads and BIRD) |
 | Database access | psycopg 3.3 with plain SQL; Alembic 1.20 for migrations |
@@ -249,7 +249,7 @@ Model output is untrusted input. Each rule has tests that try to break it.
 4. **Row limit.** `LIMIT 1000` is added when missing and lowered when larger.
 5. **Time limit.** A query is cancelled after 10 seconds.
 6. **Read-only at the database too.** SQLite files are opened in read-only mode. PostgreSQL uses a user with only `SELECT` rights and `default_transaction_read_only` on. The app sets this again on every connection, because PostgreSQL lets a user change its own defaults. Rules 1–5 can fail; this one still blocks writes.
-7. **Data is not instructions.** Text from tables and CSVs is passed to agents inside marked data blocks, with each value cut to 200 characters.
+7. **Data is not instructions.** Text from tables and CSVs is passed to agents inside marked data blocks, with each value cut to 200 characters and the rows of a result to 20,000 characters.
 8. **No secrets in prompts.** Connection strings and keys never reach the model.
 
 The query that runs is generated from the checked syntax tree, not from the model's original text, and is then checked once more. Comments are dropped on the way. A query has at most 10,000 characters.
@@ -258,28 +258,32 @@ The query that runs is generated from the checked syntax tree, not from the mode
 
 - **Retries:** the writer sees all its earlier queries for the question, each with the problem that sent it back.
 - **Empty results:** the first empty result of a run goes back to the writer. If a later query is empty too, the verifier decides whether "no rows" is the right answer.
+- **Verifier:** a refusal needs a specific reason and uses up one of the 3 retries. If the writer then repeats the refused query, the two agents disagree: the loop ends at once and the result is shown as `may_be_wrong`. If the verifier gives no usable verdict, the result counts as good.
 - **Best attempt:** when the retries run out, the latest attempt that returned rows is shown, or else the latest one that ran. `may_be_wrong` is set, and the answer says so.
 - **Nothing to show:** if no attempt ran, the run fails: `UNSAFE_SQL` when the last query broke a safety rule, `NO_ANSWER` otherwise.
-- **Clarifier:** asks at most one question per run and doesn't ask again after the answer. An answer has at most 200 characters.
+- **Clarifier:** asks at most one question per run and doesn't ask again after the answer. An answer has at most 200 characters. The writer, the verifier and the answer writer all see it, and values it names are looked up like those in the question. If the clarifier gives no usable reply, the question counts as clear.
 - **Linked schema:** a chosen table with up to 20 columns keeps them all; a wider one keeps the chosen columns and all keys. A retry gets the full schema, in case the linker left out something that the query needs. If the linker gives no usable answer, the run goes on with the full schema.
-- **Fewer model calls:** the schema linker passes schemas of up to 40 columns on whole, without a model call. A result of one row and at most 3 columns is answered from the writer's one-line plan and the values, also without a model call.
-- **Charts:** a line for a date or year with numbers; a bar for 2–30 categories with numbers; a table for everything else. A chart may name only columns that are in the result, otherwise the table is shown.
+- **Fewer model calls:** the schema linker passes schemas of up to 40 columns on whole, without a model call. A result of one row and at most 3 columns is answered from the values and the writer's one-line plan, and an empty result from the plan alone, also without a model call.
+- **Charts:** a line for a date or year with numbers; a bar for 2–30 categories with numbers; a table for everything else. The model only suggests two columns; code picks the type from the data. A chart may name only columns that are in the result, exactly once, and each category may occur only once; otherwise the table is shown.
+- **Answers:** at most 1,000 characters of plain text. If the model can't write one, the rows are still shown, with the number of rows and the writer's plan as the answer. The note that a result may be wrong is added by code, not by the model.
 - **Follow-ups:** the last 3 questions in the chain and their final SQL are used as context. The earlier run must be `done`, on the same database and in the same session.
 - **Finding values:** the different values of all text columns are kept in memory, so "Alameda" in a question is found together with its columns. Columns with more than 20,000 different values are left out. A name that isn't stored finds values spelled almost like it, if the first letter is right: "Batmann" finds "Batman". The same question always finds the same values.
 - **Truncated results:** a result cut at 1,000 rows or 5 MB is marked `truncated`, and the page says so.
-- **CSV files:** at most 10 MB and 100 columns, UTF-8, with a header row; commas, semicolons and tabs are recognised. The file becomes one table with columns of type integer, real or text.
+- **CSV files:** at most 10 MB (10 × 1024 × 1024 bytes) and 100 columns, UTF-8, with a header row and at least one more; commas, semicolons and tabs are recognised. The file becomes one table, named after the file. A row with more or fewer values than the header is refused with its line number, because guessing would shift values into the wrong column.
+- **CSV types:** a column is an integer or real only if every value in it is one; otherwise it is text. Numbers with leading zeros, such as postcodes, and whole numbers beyond 64 bits stay text, so no digit is lost. An empty cell is `NULL`.
+- **Finding values in an upload:** at most 100,000 different values are kept in memory per upload, and at most 5 uploads are held in memory at once.
 - **Feedback:** one verdict per run; sending another replaces it. A note has at most 500 characters.
 
 ### Runs and restarts
 
 - A run's status changes only from `running` to `waiting`, `done` or `failed`, and from `waiting` to `running`. The change from `waiting` is one conditional database update, so of two answers sent together, one gets `409 NOT_WAITING`.
-- At startup, runs left in `running` continue from their last checkpoint. LangGraph starts the interrupted step again from its beginning, so each step writes its `run_steps` row with an upsert.
-- At most 3 runs work at the same time; others wait their turn, and the stream shows that they are queued.
+- At startup, as soon as the app database answers, runs left in `running` continue from their last checkpoint. This also covers a stop between two saves, such as after the last step but before the outcome was saved. A stopped server doesn't end its runs. LangGraph starts the interrupted step again from its beginning, so each step writes its `run_steps` row with an upsert.
+- At most 3 runs work at the same time; others wait their turn, and the stream shows that they are queued. Within the server a run is never worked on twice at once.
 
 ### Model behaviour
 
 - Agents that call the model get structured output, checked with Pydantic. The SQL writer is the exception: it replies with a sentence and a code block, because in JSON Gemini sometimes forgot to escape a double quote, which cut the query off there. An invalid reply is asked for once more, and a second invalid reply counts as `MODEL_UNAVAILABLE`.
-- A call times out after 30 seconds. Rate limits, server errors and timeouts are retried up to 3 times, after 2, 4 and 8 seconds. Then a live run fails with `MODEL_UNAVAILABLE`. A used-up daily quota or a refused key fails at once, because waiting doesn't help. The Gemini library's own retries are switched off, so every call is counted.
+- A call times out after 30 seconds. Rate limits, server errors and timeouts are retried up to 3 times, after 2, 4 and 8 seconds. Then a live run fails with `MODEL_UNAVAILABLE`. A used-up daily quota or a refused key fails at once, because waiting doesn't help. The answer writer is the exception: when it gets no reply, the run still ends as `done`, because the rows are already there. Only an evaluation stops there, so that no cost is missed. The Gemini library's own retries are switched off, so every call is counted.
 - Calls go through Gemini's Interactions API with `store=false`, so Google keeps no conversation for later turns.
 - All calls stay below `MODEL_RPM` and `MODEL_RPD`. A visitor's call waits at most 30 seconds for a free place, an evaluation as long as it takes. After a restart, today's calls are counted again from the cache. Failed calls aren't in it, so Gemini's own "quota used up" reply is the final word.
 - The evaluation runner stops cleanly when the daily quota is used up, or after 3 questions in a row without an answer from the model. An outage never counts as a wrong answer; an unusable reply does. Starting it again continues the run. A pass belongs to one Git commit: after a change to the code a new pass starts, which still takes every unchanged prompt's answer from the cache. Gemini's daily quota resets at midnight Pacific time.
@@ -288,15 +292,15 @@ The query that runs is generated from the checked syntax tree, not from the mode
 
 ### Cleanup
 
-- A job runs at startup and then every hour. It deletes uploads and runs older than 24 hours, with their steps, checkpoints and `demo` cache entries. Feedback and evaluation data are kept.
-- The live server may be asleep when something expires, so the age is also checked on every access.
+- A job runs at startup and then every hour. It deletes uploads and runs older than 24 hours, with their files, steps, checkpoints and `demo` cache entries. Feedback and evaluation data are kept. Files left by an interrupted upload go after an hour; files in the folder that the app didn't make are never touched. If the job fails, it tries again an hour later.
+- The live server may be asleep when something expires, so the age is also checked on every access. A run that is still working when its upload expires ends with `UPLOAD_GONE`.
 
 ### Security
 
-- **Users:** there is no login. The first request sets a random session cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on the live demo) that lasts 24 hours.
+- **Users:** there is no login. The first question or upload sets a random session cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on the live demo). It lasts 24 hours, and each further question or upload extends it.
 - **Who sees what:** sample databases and evaluation results are public. Uploads and runs belong to one session; for everyone else they return `NOT_FOUND`.
 - **Rate limits, per IP address:** 5 questions per minute, 40 questions per day and 5 uploads per hour. Over the limit the API returns 429 with `Retry-After`. Answers to clarifying questions don't count.
-- **Input:** every body is validated, unknown fields are rejected, and JSON bodies have at most 64 KB. An uploaded file is stored under a generated name.
+- **Input:** every body is validated, unknown fields are rejected, and JSON bodies have at most 64 KB. A body that is too large is refused while it arrives, not after it has been stored. An uploaded file is stored under a generated name.
 - **Secrets** come only from environment variables. `.env` is never committed, and the Git history is scanned.
 - **Privacy:** Google may use free-tier prompts to improve its products. The upload form says so and asks visitors not to upload private data.
 
@@ -325,23 +329,27 @@ REST over JSON under `/api/v1`, with interactive docs at `/docs`. No key is need
 - `/runs/{id}/feedback`: `correct` and an optional `note`
 - `/databases/upload`: a multipart form with the field `file`
 
-**Stream events:** `step` (agent, summary, SQL, error), `clarification` (question and options), `done` and `failed`. Each has a number as its ID. A browser that reconnects sends `Last-Event-ID` and gets the events it missed.
+**Stream events:** `step` (agent, summary, SQL, error, ms), `clarification` (question and options), `done` and `failed` (code and detail). Each has a number as its ID, and event N of a run is always the same, because events are built from the saved steps. A browser that reconnects sends `Last-Event-ID` and gets the events it missed, also after a restart of the server; if it has all of them and the run is over, it gets `204` and stops. A `status` event (`queued`, `running` or `waiting`) has no ID, because it is only true at the moment. A silent stream sends a sign of life every 15 seconds.
 
 **Errors** use the problem-details JSON format (RFC 9457), each with a stable `code`:
 
 | HTTP | Code | When |
 |---|---|---|
-| 400 | `VALIDATION_FAILED` | Empty or too long question, unknown database in the body, unusable `previous_run_id`, unknown field, CSV too large or malformed |
+| 400 | `VALIDATION_FAILED` | Empty or too long question, unknown database in the body, unusable `previous_run_id`, unknown field, malformed CSV. `errors` names each field |
 | 404 | `NOT_FOUND` | Unknown or expired run or database, or one that belongs to another session |
+| 405 | `METHOD_NOT_ALLOWED` | The address exists, but not with this method |
 | 409 | `NOT_WAITING` | Clarification sent to a run that isn't paused |
 | 409 | `NOT_FINISHED` | Feedback sent for a run that isn't `done` |
+| 410 | `UPLOAD_GONE` | The uploaded file expired or was lost before the run finished; upload it again |
+| 413 | `TOO_LARGE` | JSON body over 64 KB or CSV over 10 MB |
 | 422 | `UNSAFE_SQL` | The final query failed the safety layer (shown, never run) |
 | 422 | `NO_ANSWER` | No attempt could be run, for example because of SQL errors |
 | 429 | `RATE_LIMITED` | Too many questions or uploads from this IP address |
 | 500 | `INTERNAL_ERROR` | A bug on our side; details are only in the logs |
-| 503 | `MODEL_UNAVAILABLE` | The model provider's rate limit or outage; retry later |
+| 503 | `MODEL_UNAVAILABLE` | The model provider's rate limit or outage, or no API key is set; retry later |
+| 503 | `DATABASE_UNAVAILABLE` | The app database or the sample databases can't be reached |
 
-`UNSAFE_SQL`, `NO_ANSWER` and `MODEL_UNAVAILABLE` arise while a run is working. `POST /questions` has already returned by then, so they arrive in the `failed` event and as the status of `GET /runs/{id}`, whose body also holds the attempts.
+`UPLOAD_GONE`, `UNSAFE_SQL`, `NO_ANSWER` and `MODEL_UNAVAILABLE` arise while a run is working. `POST /questions` has already returned by then, so they arrive in the `failed` event and as the status of `GET /runs/{id}`, whose body also holds the attempts, in `run`.
 
 ---
 
@@ -465,13 +473,35 @@ The shape of the result, with illustrative values:
 - **A request to change data**, such as "delete all schools", never changes anything: only a `SELECT` can run.
 - **The same question again** starts a new run, but identical prompts are answered from the cache.
 
+### Ask about your own CSV
+
+```bash
+curl -c cookies.txt -b cookies.txt -F "file=@orders.csv" http://localhost:8000/api/v1/databases/upload
+```
+
+The response is `201 Created` with the ID to use as `database_id`, and what was understood of the file:
+
+```json
+{
+  "id": "u_ec4f…",
+  "name": "orders.csv",
+  "kind": "upload",
+  "expires_at": "2026-12-28T12:25:57Z",
+  "table": "orders",
+  "columns": ["order_id", "city", "amount", "order_date"],
+  "rows": 355701
+}
+```
+
+A file that can't be used is refused with the reason, such as "Line 3 has 3 values, but the header has 2."
+
 ### Ask from the command line
 
 ```bash
 uv run python scripts/ask.py superhero "How many superheroes have blue eyes?"
 ```
 
-It prints each step with its SQL, the first 10 rows and the cost. The run is saved like any other.
+If the question is unclear, it shows the clarifying question and waits for a number or your own answer. A run that waits or was stopped goes on with `scripts/ask.py --continue <run ID>`. It prints each step with its SQL, the answer, the first 10 rows, the chart settings and the cost. The run is saved like any other.
 
 ### Run an evaluation
 
@@ -528,7 +558,7 @@ All use the same model and the same 500 questions:
 | A. Baseline | SQL writer alone, full schema in the prompt; its query is checked and run once |
 | B. + Schema linker | Linker + writer |
 | C. + Fix loop | Linker + writer + executor and fixer |
-| D. + Verifier | All of C + verifier |
+| D. + Verifier | All of C + verifier; the answer writer is left out, because only the query is scored |
 | E. Full system | All agents |
 
 ### How scoring works
@@ -561,8 +591,8 @@ cd frontend && npm test            # frontend tests
 | Read-only database | pytest on real SQLite and PostgreSQL | Writes fail at the database even if the safety layer is bypassed (invariant 2) |
 | Model client | pytest; Google's library against a local stand-in server; real PostgreSQL cache | One call for equal prompts, the retries and their waits, call limits, and no key or prompt in logs (invariant 6) |
 | Prompt injection | Poisoned CSVs and table values, with a fake model that obeys them | Instructions hidden in data never make an unsafe query run (invariant 5) |
-| Agent graph | pytest with a fake model that returns scripted answers | Routing, the limit of 3 retries, pausing and resuming (invariants 3 and 4) |
-| Durability | A separate server process, killed while a run waits and while one works | The run resumes from its checkpoint after the restart (invariant 4) |
+| Agent graph | pytest with a fake model that returns scripted answers | Routing, the limit of 3 retries in every order of failed, empty, refused and good attempts, pausing and resuming (invariants 3 and 4) |
+| Durability | A separate server process, killed (`SIGKILL`) while a run waits, while one works, and during one agent after the other | The run resumes from its checkpoint after the restart, finished steps aren't repeated, and of two answers sent together one counts (invariant 4) |
 | API | FastAPI test client | Status codes, error codes, stream events, rate limits, session separation, expiry (invariants 7 and 8) |
 | Evaluation runner | pytest with a fake model, stopped halfway | A restarted pass repeats no answered call (invariant 9); the score matches BIRD's rule |
 | Frontend | Vitest | Live steps, clarification form, chart switch, attempt history |
@@ -667,10 +697,11 @@ The first, third and fourth get their own records in `docs/adr/`.
 - The scores belong to one model, one date and one benchmark release. Only 40 questions are simple or moderate, so the score for that group is rough.
 - BIRD Mini-Dev is public, so the model may have seen its questions in training.
 - The benchmark uses SQLite, while the sample databases use PostgreSQL, so accuracy in the demo isn't measured directly.
+- Instructions hidden in data can't make an unsafe query run, but they could still mislead the model into a wrong query or a wrong sentence in the answer. The query and the rows are shown next to it.
 - The free Gemini tier limits questions per day. When the quota is used up, the demo returns `MODEL_UNAVAILABLE` until it resets, and a full evaluation can take several days.
 - The free Render server has no lasting disk. An upload is lost when the server sleeps or restarts, which can be well before 24 hours; the page then asks for the file again.
 - The 5 MB limit is applied row by row. One very large value from PostgreSQL is still read whole before it is refused.
-- Rate limits are counted in memory, so they start afresh after a restart, and the app runs as a single instance.
+- Rate limits are counted in memory, so they start afresh after a restart, and the app runs as a single instance. A second one would also continue runs that the first is still working on.
 
 ---
 
@@ -689,10 +720,10 @@ Work from top to bottom. A step is done when its "Done when" check passes. Every
 | 7 | Fix loop: retries with the reason, empty results, best attempt | A scripted model that always fails gets exactly 3 retries, and the run ends as `may_be_wrong` or with the right error code | ✅ Done: 546 tests in total, one of which plays through all 81 sequences of four failures. With the live model, a query broken on purpose was repaired on the first retry. A misspelled name ("Batmann") was not: the writer repeated its query, because it can't see which names are stored. The schema linker's value search in step 9 is meant to help there. Until the verifier exists, a second empty result is accepted as the answer |
 | 8 | Evaluation runner and scorer; setups P and A | 20 questions run, stop halfway and continue without a repeated call; scoring BIRD's own correct SQL gives 500 of 500 | ✅ Done: 595 tests in total. BIRD's correct SQL scores 500 of 500 through the safety layer, in about a minute. With the live model, a pass killed after 15 of 20 questions made only the 5 missing calls when it was started again, and all 40 verdicts on model-written queries matched BIRD's own comparison. The first 20 questions of setup A also showed a bug: 3 queries were cut off at a double quote inside JSON. Since the writer replies with a code block, none of the 20 were |
 | 9 | Schema linker, setup B | On schemas over 40 columns the linked schema is at least 50% smaller for the 20 test questions, or the measured number is noted | ✅ Done: 623 tests in total. On the 16 of the 20 questions with a schema over 40 columns, the linked schema is 81% smaller (median; the smallest saving is 44%), and for 15 it holds every column that the correct SQL reads. The first version kept only the chosen columns: it saved 92%, but missed a needed column for 3 questions, although the tables were always right. That is why small tables are now kept whole; the limit of 20 columns was chosen after looking at these questions. Setups A and B each got 11 of 20 right, and B used slightly more tokens, because the linker needs a call of its own. The full evaluation has to show whether it earns its place |
-| 10 | Verifier and answer writer, chart choice, setup D | A wrong result is sent back with a specific reason; a chart never names a missing column | ⬜ To do |
-| 11 | Clarifier: pause and resume, restart recovery, setup E | A server killed while a run waits, and one killed while a run works, both finish the run after the restart; two answers sent together resume it once | ⬜ To do |
-| 12 | API: databases, schema, questions, runs, clarify, stream, session cookie, error format | Tests cover every status and error code so far; a reconnecting stream misses no event; another session gets `NOT_FOUND` | ⬜ To do |
-| 13 | CSV upload, cleanup job, prompt-injection tests | A 10 MB CSV can be queried, a larger one is refused, a poisoned one runs nothing unsafe, and nothing older than 24 hours can be opened | ⬜ To do |
+| 10 | Verifier and answer writer, chart choice, setups C and D | A wrong result is sent back with a specific reason; a chart never names a missing column | ✅ Done: 670 tests in total, one of which plays through all 256 orders in which four attempts can fail, be empty, be refused or be good. The question from step 6 is now right: the live verifier refused the schools without a name, and the second query left them out. The first version refused two good results: "Batman" when the question said "Batmann", because it couldn't see the stored values, and an average that looked too high, although the data say so. It now gets the matching values, and odd data are no reason to refuse. On the 20 test questions setup C got 11 right and setup D 14: three wrong results were corrected and no right one was lost. The prompt was improved after looking at these questions, and 20 are too few, so only the full evaluation counts. The verifier costs about 1,800 tokens and 2 s per question (difference of the medians) |
+| 11 | Clarifier: pause and resume, restart recovery, setup E | A server killed while a run waits, and one killed while a run works, both finish the run after the restart; two answers sent together resume it once | ✅ Done: 702 tests in total. The durability tests start the real app as a process of its own and kill it, also during one agent after the other: the run still finishes, and no finished step is repeated. Of ten answers sent together, one counts. Asking the model and waiting for the user are two separate steps of the graph, because LangGraph starts a paused step again from its beginning. With the live model, the clarifier asked about 8 of 8 unclear questions and about none of 8 clear ones; these were written for a quick check and are not the clarifier set. One weakness: for "Who is the strongest hero?" it didn't offer the attribute "Strength", because that is a stored value and the schema shows only a few of them. On the 20 test questions it never asked, and setups D and E both got 14 right. Setup E needed a median of 4.5 model calls, above the target of 4 |
+| 12 | API: databases, schema, questions, runs, clarify, stream, session cookie, error format | Tests cover every status and error code so far; a reconnecting stream misses no event; another session gets `NOT_FOUND` | ✅ Done: 750 tests in total. Eight streams that hang up again and again while a run works each receive every event exactly once. A server killed in the middle of a stream is started again, and the stream continues with the next event. FastAPI now writes server-sent events itself, so sse-starlette isn't needed. An open stream kept the server from stopping, so the server now gives open connections 3 seconds; with a stream open, the Docker image restarted in 4 s and the run went on. FastAPI's own handler for unexpected errors passes their text on to the server log, which could show a question or an address, so a small handler of our own logs only the type and the place |
+| 13 | CSV upload, cleanup job, prompt-injection tests | A 10 MB CSV can be queried, a larger one is refused, a poisoned one runs nothing unsafe, and nothing older than 24 hours can be opened | ✅ Done: 922 tests in total. In the injection tests a fake model runs whatever SQL it finds in its data. 101 attacks hidden in CSV cells and 138 in a PostgreSQL table were all obeyed, and all were stopped before they reached a database. With the live model, a CSV with two hidden orders got a normal, correct answer; that is the model behaving well, not the protection. In the Docker image, a 10 MB file with 355,701 rows was imported in 1.5 s and answered correctly, and one 500 bytes larger was refused. A test found that an unclosed quote made the importer choose another delimiter and accept a broken file; now it is refused. Deliberate breakages showed that no test protected an old file that still belongs to an upload, so one was added |
 | 14 | Follow-up questions, feedback, rate limits | "Now only for 2020" uses the earlier question; a wrong answer is still in `feedback` after cleanup; the 6th question in a minute returns 429 | ⬜ To do |
 | 15 | Frontend: ask page with picker, live steps, clarification, table, chart switch, SQL history, upload and feedback | Every feature works in the browser against the Docker image, also on a phone-sized screen | ⬜ To do |
 | 16 | JSON logs with run IDs | One run can be followed in the logs by its ID, and its steps in `run_steps` match; no prompt or key appears in a log line | ⬜ To do |

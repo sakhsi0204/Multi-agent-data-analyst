@@ -31,7 +31,7 @@ def test_api_key_is_hidden_when_settings_are_printed() -> None:
     assert "top-secret" not in f"{settings!r} {settings}"
 
 
-@pytest.mark.parametrize("name", ["model_rpm", "model_rpd"])
+@pytest.mark.parametrize("name", ["model_rpm", "model_rpd", "max_active_runs"])
 def test_a_limit_of_zero_calls_is_refused(name: str) -> None:
     with pytest.raises(ValidationError, match=name):
         Settings(_env_file=None, app_database_url="postgresql://h/app", **{name: 0})

@@ -48,6 +48,7 @@ def quote(name: str) -> str:
 class SqliteDatabase(Database):
     path: Path
     descriptions: Path | None = None  # folder with BIRD's description files
+    max_indexed_values: int | None = None  # of all columns together, for the value search
     dialect: Dialect = field(default="sqlite", init=False)
 
     @property
@@ -177,6 +178,7 @@ class SqliteDatabase(Database):
     async def _read_values(self, tables: tuple[Table, ...]) -> ValueIndex:
         def read(db: sqlite3.Connection) -> ValueIndex:
             index = ValueIndex()
+            left = self.max_indexed_values
             for table in tables:
                 for column in table.columns:
                     name = quote(column.name)
@@ -184,6 +186,10 @@ class SqliteDatabase(Database):
                         f"SELECT DISTINCT {name} FROM {quote(table.name)}"  # noqa: S608
                         f" WHERE typeof({name}) = 'text' LIMIT {MAX_DISTINCT + 1}"
                     ).fetchall()
+                    if left is not None:
+                        if len(values) > left:
+                            continue
+                        left -= len(values)
                     if len(values) <= MAX_DISTINCT:
                         index.add(table.name, column.name, sorted(value for (value,) in values))
             return index

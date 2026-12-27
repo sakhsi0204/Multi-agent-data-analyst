@@ -25,16 +25,22 @@ services:
     # Only what the app needs: DEMO_ADMIN_URL is never passed on
     environment:
       APP_DATABASE_URL: postgresql://analyst:${APP_DB_PASSWORD}@postgres:5432/app
+      DEMO_DATABASE_URL: postgresql://demo_reader:${DEMO_READER_PASSWORD}@postgres:5432/demo
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-helium}
       GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-low}
       MODEL_RPM: ${MODEL_RPM:-10}
       MODEL_RPD: ${MODEL_RPD:-250}
+      MAX_ACTIVE_RUNS: ${MAX_ACTIVE_RUNS:-3}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      - uploads:/app/data/uploads
     depends_on:
       postgres:
         condition: service_healthy
 
 volumes:
+  uploads:
   postgres-data:

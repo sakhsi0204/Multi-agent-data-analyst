@@ -2,10 +2,16 @@
 
 from collections.abc import Sequence
 
-from analyst.agents.state import Failure
+from analyst.agents.state import Clarification, Failure
 from analyst.databases.base import Table
 from analyst.databases.values import ValueMatch
-from analyst.prompts.blocks import DATA_NOTE, block, describe_schema, describe_values
+from analyst.prompts.blocks import (
+    DATA_NOTE,
+    block,
+    describe_question,
+    describe_schema,
+    describe_values,
+)
 from analyst.safety.checker import MAX_LENGTH, Dialect
 
 MAX_REASON_LENGTH = 500
@@ -100,12 +106,13 @@ def prompt(
     tables: Sequence[Table],
     failures: Sequence[Failure] = (),
     values: Sequence[ValueMatch] = (),
+    clarification: Clarification | None = None,
 ) -> str:
     # The schema comes first: it stays the same between questions
     blocks = [block("schema", describe_schema(tables))]
     if values:
         blocks.append(block("values", describe_values(values)))
-    blocks.append(block("question", question))
+    blocks.append(describe_question(question, clarification))
     if failures:
         attempts = (
             f"Attempt {number}: {failure['sql'][:MAX_LENGTH]}\n"

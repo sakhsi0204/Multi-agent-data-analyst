@@ -1,5 +1,6 @@
 """Settings, read from environment variables or a local .env file."""
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr
@@ -23,3 +24,10 @@ class Settings(BaseSettings):
     gemini_thinking_level: Literal["minimal", "low", "medium", "high", "xhigh"] = "low"
     model_rpm: int = Field(default=10, ge=1)
     model_rpd: int = Field(default=250, ge=1)
+
+    max_active_runs: int = Field(default=3, ge=1)
+
+    upload_dir: Path = Path("data/uploads")
+
+    # True where the site uses HTTPS: the session cookie is then never sent without it
+    cookie_secure: bool = False

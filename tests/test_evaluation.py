@@ -13,6 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from analyst.agents import schema_linker
 from analyst.agents.sql_writer import WrittenQuery
+from analyst.agents.verifier import Verdict
 from analyst.databases.sqlite import SqliteDatabase
 from analyst.llm.cache import AnswerCache
 from analyst.llm.client import ModelClient
@@ -256,6 +257,35 @@ async def test_setup_b_adds_only_the_schema_linker(shop, monkeypatch) -> None:
     assert '"order"' not in model.requests[1].prompt
 
 
+REFUSED = Verdict(problem="The name of the customer is missing.", passes=False)
+IDS = WrittenQuery(plan="Ids.", sql="SELECT id FROM customer")
+NAMES = WrittenQuery(plan="Names.", sql="SELECT name FROM customer")
+
+
+async def test_setup_c_adds_the_fix_loop(shop) -> None:
+    wrong = WrittenQuery(plan="Guess.", sql="SELECT nme FROM customer")
+    model = FakeModel([wrong, IDS])
+    prediction = await predict("C", QUESTIONS[0], shop, make_client(model), 1)
+    assert (prediction.first_sql, prediction.sql) == (wrong.sql, IDS.sql)
+    assert (prediction.attempts, prediction.model_calls) == (2, 2)  # nobody verifies
+
+
+async def test_setup_d_adds_the_verifier_but_no_answer(shop) -> None:
+    passed = Verdict(problem="", passes=True)
+    model = FakeModel([IDS, REFUSED, NAMES, passed], tokens=5)
+    prediction = await predict("D", QUESTIONS[1], shop, make_client(model), 1)
+    assert (prediction.first_sql, prediction.sql) == (IDS.sql, NAMES.sql)
+    assert (prediction.attempts, prediction.unsafe_attempts) == (2, 0)
+    assert (prediction.model_calls, prediction.tokens) == (4, 20)
+    assert "Hint: Customers have an id." in model.requests[1].prompt
+
+
+async def test_an_outage_of_the_verifier_is_not_an_answer(shop) -> None:
+    model = FakeModel([IDS, ModelUnavailable("down")])
+    with pytest.raises(ModelUnavailable):
+        await predict("D", QUESTIONS[0], shop, make_client(model), 1)
+
+
 async def test_the_columns_a_query_reads(shop) -> None:
     sql = (
         'WITH o AS (SELECT customer_id AS c FROM "order" WHERE total > 5)'
@@ -427,6 +457,6 @@ async def test_the_measured_commit_shows_uncommitted_code(tmp_path) -> None:
 
 async def test_setup_names() -> None:
     assert setup_names("P,A") == ["P", "A"]
-    assert setup_names("all") == ["P", "A", "B"]
+    assert setup_names("all") == ["P", "A", "B", "C", "D", "E"]
     with pytest.raises(Exception, match="unknown: X"):
         setup_names("A,X")

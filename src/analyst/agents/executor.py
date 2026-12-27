@@ -8,7 +8,7 @@ import time
 
 from langgraph.runtime import Runtime
 
-from analyst.agents.state import RunContext, RunState, Step, counted
+from analyst.agents.state import Failure, RunContext, RunState, Step, counted
 from analyst.databases.base import QueryFailed
 from analyst.safety.checker import UnsafeQuery
 
@@ -32,7 +32,7 @@ async def execute_sql(state: RunState, runtime: Runtime[RunContext]) -> RunState
         problem = str(error)
         unsafe = isinstance(error, UnsafeQuery)
     else:
-        result = {**dataclasses.asdict(ran), "written_sql": state["sql"]}
+        result = {**dataclasses.asdict(ran), "written_sql": state["sql"], "plan": state["plan"]}
         sql = ran.sql  # the query that really ran
         summary = counted(len(ran.rows), "row") + (", cut off" if ran.truncated else "")
         if not ran.rows and not _had_empty_result(state):
@@ -42,7 +42,7 @@ async def execute_sql(state: RunState, runtime: Runtime[RunContext]) -> RunState
 
     failures = state["failures"]
     if problem:
-        failures = [*failures, {"sql": state["sql"], "reason": problem, "unsafe": unsafe}]
+        failures = [*failures, _failure(state, problem, unsafe)]
     return {
         "steps": step,
         "result": result,
@@ -52,8 +52,8 @@ async def execute_sql(state: RunState, runtime: Runtime[RunContext]) -> RunState
     }
 
 
-def needs_retry(state: RunState, max_retries: int) -> bool:
-    return state["problem"] is not None and len(state["failures"]) <= max_retries
+def _failure(state: RunState, reason: str, unsafe: bool) -> Failure:
+    return {"sql": state["sql"], "reason": reason, "unsafe": unsafe, "agent": NAME}
 
 
 def _had_empty_result(state: RunState) -> bool:

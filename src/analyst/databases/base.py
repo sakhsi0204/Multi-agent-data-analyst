@@ -24,6 +24,10 @@ class QueryFailed(Exception):
     """A safe query that didn't work. The message is sent back to the SQL writer."""
 
 
+class DatabaseGone(Exception):
+    """An uploaded database that has expired, or whose file was lost in a restart."""
+
+
 @dataclass(frozen=True)
 class Column:
     name: str

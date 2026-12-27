@@ -67,7 +67,9 @@ async def run(script, question="Who?", database=None, linker=True):
 
     model = FakeModel(script)
     client = ModelClient(model, Throttle(1000, 1000, none_today), None)
-    state = await build_graph(None, linker=linker).ainvoke(
+    state = await build_graph(
+        None, with_linker=linker, with_clarifier=False, with_verifier=False, with_answer=False
+    ).ainvoke(
         {"question": question, "steps": 0, "failures": []},
         context=RunContext(database or FakeDatabase(), client, save_step),
     )

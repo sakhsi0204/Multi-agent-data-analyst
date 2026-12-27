@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from analyst.agents.graph import build_graph
-from analyst.agents.state import RunContext, Step, shown_result
+from analyst.agents.state import MAX_RETRIES, RunContext, Step, shown_result
 from analyst.databases.sqlite import SqliteDatabase
 from analyst.llm.client import ModelClient
 from analyst.llm.model import InvalidReply
@@ -15,6 +15,9 @@ SETUPS = {
     "P": "BIRD's own prompt, no agents",
     "A": "SQL writer alone",
     "B": "Schema linker and SQL writer",
+    "C": "Linker, writer and fix loop",
+    "D": "Linker, writer, fix loop and verifier",
+    "E": "All agents",
 }
 
 
@@ -35,7 +38,7 @@ async def predict(
     """Raises ModelUnavailable if the model can't be reached; an unusable reply is an answer."""
     if setup == "P":
         return await _bird_prompt(question, database, model, sample)
-    return await _agents(question, database, model, sample, linker=setup != "A", max_retries=0)
+    return await _agents(question, database, model, sample, setup)
 
 
 async def _bird_prompt(
@@ -66,20 +69,25 @@ async def _agents(
     database: SqliteDatabase,
     model: ModelClient,
     sample: int,
-    *,
-    linker: bool,
-    max_retries: int,
+    setup: str,
 ) -> Prediction:
+    graph = build_graph(
+        None,  # no checkpoints: a restarted evaluation gets the model's answers from the cache
+        with_linker=setup != "A",
+        with_clarifier=setup == "E",
+        with_verifier=setup in ("D", "E"),
+        with_answer=setup == "E",  # it can't change the query, but it costs a call
+    )
+    max_retries = MAX_RETRIES if setup in ("C", "D", "E") else 0
     steps: dict[int, Step] = {}
 
     async def save_step(number: int, step: Step) -> None:
         steps[number] = step
 
-    # No checkpoints: a restarted evaluation gets the model's answers from the cache
     try:
-        state = await build_graph(None, linker=linker).ainvoke(
+        state = await graph.ainvoke(
             {"question": question.with_hint, "steps": 0, "failures": []},
-            context=RunContext(database, model, save_step, sample, max_retries),
+            context=RunContext(database, model, save_step, sample, max_retries, interactive=False),
         )
     except InvalidReply:
         state = None

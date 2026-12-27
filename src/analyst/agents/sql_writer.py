@@ -37,13 +37,15 @@ def read_reply(text: str) -> WrittenQuery | None:
 async def write_sql(state: RunState, runtime: Runtime[RunContext]) -> RunState:
     context = runtime.context
     step = state["steps"] + 1
-    tables, values = await _schema(state, context)
+    tables, values = await visible_schema(state, context)
     seen = describe_size(tables)
     if state["failures"]:
         seen += f", attempt {len(state['failures']) + 1}"
     try:
         answer = await context.model.ask_text(
-            sql_writer.prompt(state["question"], tables, state["failures"], values),
+            sql_writer.prompt(
+                state["question"], tables, state["failures"], values, state.get("clarification")
+            ),
             context.sample,
             sql_writer.system(context.database.dialect),
             is_valid=lambda text: read_reply(text) is not None,
@@ -67,10 +69,10 @@ async def write_sql(state: RunState, runtime: Runtime[RunContext]) -> RunState:
     return {"steps": step, "plan": query.plan, "sql": query.sql}
 
 
-async def _schema(
+async def visible_schema(
     state: RunState, context: RunContext
 ) -> tuple[tuple[Table, ...], list[ValueMatch]]:
-    """What the writer gets to see of the database."""
+    """What the writer and the clarifier get to see of the database."""
     tables = await context.database.tables()
     linked = state.get("linked")
     if linked is None:
