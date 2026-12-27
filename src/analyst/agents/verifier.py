@@ -42,7 +42,13 @@ async def verify_result(state: RunState, runtime: Runtime[RunContext]) -> RunSta
     try:
         answer = await context.model.ask(
             verifier.SYSTEM,
-            verifier.prompt(state["question"], result, values, state.get("clarification")),
+            verifier.prompt(
+                state["question"],
+                result,
+                values,
+                state.get("clarification"),
+                state.get("earlier", ()),
+            ),
             Verdict,
             context.sample,
         )

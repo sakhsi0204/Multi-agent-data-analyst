@@ -10,8 +10,12 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from analyst.agents import executor
-from analyst.agents.state import Clarification, Step
+from analyst.agents.state import Clarification, EarlierQuestion, Step
 from analyst.runs.changes import Changes
+from analyst.safety.checker import ROW_LIMIT
+
+# How many questions of a conversation a follow-up knows
+MAX_EARLIER = 3
 
 
 @dataclass(frozen=True)
@@ -19,6 +23,7 @@ class Run:
     id: str
     session_id: str
     database_id: str
+    previous_run_id: str | None
     question: str
     status: str
     clarification: Clarification | None
@@ -52,13 +57,20 @@ class RunStore:
         self._pool = pool
         self.changes = Changes()
 
-    async def create(self, session_id: str, database_id: str, question: str, model: str) -> str:
+    async def create(
+        self,
+        session_id: str,
+        database_id: str,
+        question: str,
+        model: str,
+        previous_run_id: str | None = None,
+    ) -> str:
         run_id = f"r_{secrets.token_hex(16)}"
         async with self._pool.connection() as connection:
             await connection.execute(
-                "INSERT INTO runs (id, session_id, database_id, question, model)"
-                " VALUES (%s, %s, %s, %s, %s)",
-                [run_id, session_id, database_id, question, model],
+                "INSERT INTO runs (id, session_id, database_id, previous_run_id, question, model)"
+                " VALUES (%s, %s, %s, %s, %s, %s)",
+                [run_id, session_id, database_id, previous_run_id, question, model],
             )
         return run_id
 
@@ -68,9 +80,9 @@ class RunStore:
             connection.cursor(row_factory=class_row(Run)) as cursor,
         ):
             await cursor.execute(
-                "SELECT id, session_id, database_id, question, status, clarification, final_sql,"
-                " result, answer, chart, attempts, may_be_wrong, error_code, model, model_calls,"
-                " tokens, ms FROM runs WHERE id = %s",
+                "SELECT id, session_id, database_id, previous_run_id, question, status,"
+                " clarification, final_sql, result, answer, chart, attempts, may_be_wrong,"
+                " error_code, model, model_calls, tokens, ms FROM runs WHERE id = %s",
                 [run_id],
             )
             return await cursor.fetchone()
@@ -84,6 +96,55 @@ class RunStore:
                 [run_id, session_id],
             )
             return await rows.fetchone() is not None
+
+    async def can_be_followed(self, run_id: str, session_id: str, database_id: str) -> bool:
+        async with self._pool.connection() as connection:
+            rows = await connection.execute(
+                "SELECT 1 FROM runs WHERE id = %s AND session_id = %s AND database_id = %s"
+                " AND status = 'done' AND created_at > now() - interval '24 hours'",
+                [run_id, session_id, database_id],
+            )
+            return await rows.fetchone() is not None
+
+    async def earlier_questions(self, run: Run) -> list[EarlierQuestion]:
+        """The last questions that led to this one, oldest first."""
+        async with self._pool.connection() as connection:
+            rows = await connection.execute(
+                "WITH RECURSIVE chain AS ("
+                "  SELECT runs.*, 1 AS distance FROM runs WHERE id = %s"
+                "  UNION ALL"
+                "  SELECT runs.*, distance + 1 FROM runs JOIN chain"
+                "  ON runs.id = chain.previous_run_id AND distance < %s)"
+                " SELECT question, clarification, final_sql FROM chain"
+                " WHERE created_at > now() - interval '24 hours' ORDER BY distance DESC",
+                [run.previous_run_id, MAX_EARLIER],
+            )
+            # Without the limit that the safety layer added. If the writer copied it, a result
+            # that is cut off would look like one that was meant to have this many rows
+            return [
+                {
+                    "question": question,
+                    "clarification": clarification,
+                    "sql": sql.removesuffix(f" LIMIT {ROW_LIMIT}"),
+                }
+                for question, clarification, sql in await rows.fetchall()
+            ]
+
+    async def save_feedback(self, run_id: str, correct: bool, note: str | None) -> bool:
+        """Save the verdict about an answer, or replace it. False if there is no answer.
+
+        Question and query are copied, because feedback is kept longer than the run.
+        """
+        async with self._pool.connection() as connection:
+            saved = await connection.execute(
+                "INSERT INTO feedback (run_id, correct, note, question, final_sql)"
+                " SELECT id, %s, %s, question, final_sql FROM runs WHERE id = %s"
+                " AND status = 'done'"
+                " ON CONFLICT (run_id) DO UPDATE SET correct = excluded.correct,"
+                " note = excluded.note, created_at = now()",
+                [correct, note, run_id],
+            )
+        return saved.rowcount == 1
 
     async def progress(self, run_id: str) -> Progress | None:
         async with self._pool.connection() as connection, connection.transaction():

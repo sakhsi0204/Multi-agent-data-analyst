@@ -7,12 +7,13 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Header, Request, Response, status
 from fastapi.responses import StreamingResponse
 from fastapi.sse import KEEPALIVE_COMMENT, format_sse_event
-from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, StrictBool, StringConstraints
 from pydantic_core import to_json
 
 from analyst.agents.clarifier import MAX_ANSWER_LENGTH
 from analyst.agents.state import Step
 from analyst.api.errors import CODES, ApiError, documented
+from analyst.api.limits import CountQuestion
 from analyst.api.session import CurrentSession, KeptSession
 from analyst.runs.events import follow, is_over, list_events
 from analyst.runs.runner import Runner
@@ -21,6 +22,7 @@ from analyst.runs.store import Run, RunStore
 router = APIRouter(tags=["runs"])
 
 MAX_QUESTION_LENGTH = 500
+MAX_NOTE_LENGTH = 500
 RUN_ID = re.compile(r"r_[0-9a-f]{32}")
 
 
@@ -42,10 +44,16 @@ class Body(BaseModel):
 class NewQuestion(Body):
     database_id: str
     question: text(MAX_QUESTION_LENGTH)
+    previous_run_id: str | None = None  # makes this a follow-up question
 
 
 class ClarifyingAnswer(Body):
     answer: text(MAX_ANSWER_LENGTH)
+
+
+class Feedback(Body):
+    correct: StrictBool
+    note: text(MAX_NOTE_LENGTH) | None = None
 
 
 class Started(BaseModel):
@@ -114,13 +122,24 @@ OwnRunId = Annotated[str, Depends(own_run_id)]
     "/questions",
     summary="Ask a question",
     status_code=status.HTTP_202_ACCEPTED,
-    responses=documented("VALIDATION_FAILED", "TOO_LARGE", "MODEL_UNAVAILABLE"),
+    responses=documented("VALIDATION_FAILED", "TOO_LARGE", "RATE_LIMITED", "MODEL_UNAVAILABLE"),
 )
-async def ask(body: NewQuestion, runner: ActiveRunner, session: KeptSession) -> Started:
+async def ask(
+    body: NewQuestion, runner: ActiveRunner, session: KeptSession, count: CountQuestion
+) -> Started:
     if await runner.find_database(body.database_id, session) is None:
         unknown = {"field": "database_id", "message": "There is no such database"}
         raise ApiError("VALIDATION_FAILED", errors=[unknown])
-    run_id = await runner.start(session, body.database_id, body.question)
+    earlier = body.previous_run_id
+    if earlier is not None and not (
+        RUN_ID.fullmatch(earlier)
+        and await runner.store.can_be_followed(earlier, session, body.database_id)
+    ):
+        message = "Must be an answered question of yours about the same database"
+        unusable = {"field": "previous_run_id", "message": message}
+        raise ApiError("VALIDATION_FAILED", errors=[unusable])
+    count()
+    run_id = await runner.start(session, body.database_id, body.question, earlier)
     runner.submit(run_id)
     return Started(run_id=run_id)
 
@@ -192,6 +211,18 @@ async def clarify(run_id: OwnRunId, body: ClarifyingAnswer, runner: ActiveRunner
         raise ApiError("NOT_WAITING")
     runner.submit(run_id)
     return Started(run_id=run_id)
+
+
+@router.post(
+    "/runs/{run_id}/feedback",
+    summary="Mark the answer right or wrong",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=documented("VALIDATION_FAILED", "NOT_FOUND", "NOT_FINISHED", "TOO_LARGE"),
+)
+async def give_feedback(run_id: OwnRunId, body: Feedback, store: Store) -> None:
+    """Sending it again replaces the earlier verdict."""
+    if not await store.save_feedback(run_id, body.correct, body.note):
+        raise ApiError("NOT_FINISHED")
 
 
 @router.get(

@@ -44,7 +44,12 @@ async def write_sql(state: RunState, runtime: Runtime[RunContext]) -> RunState:
     try:
         answer = await context.model.ask_text(
             sql_writer.prompt(
-                state["question"], tables, state["failures"], values, state.get("clarification")
+                state["question"],
+                tables,
+                state["failures"],
+                values,
+                state.get("clarification"),
+                state.get("earlier", ()),
             ),
             context.sample,
             sql_writer.system(context.database.dialect),

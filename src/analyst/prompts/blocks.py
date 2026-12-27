@@ -8,9 +8,10 @@ import json
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from analyst.agents.state import Clarification
+from analyst.agents.state import Clarification, EarlierQuestion
 from analyst.databases.base import Table
 from analyst.databases.values import ValueMatch
+from analyst.safety.checker import MAX_LENGTH
 
 MAX_VALUE_LENGTH = 200
 
@@ -28,13 +29,38 @@ def block(name: str, text: str) -> str:
     return f"<{name}>\n{text.replace('</', '< /')}\n</{name}>"
 
 
-def describe_question(question: str, clarification: Clarification | None) -> str:
+FOLLOW_UP_NOTE = """\
+The question below continues a conversation. <earlier> holds the questions before it, oldest first,
+each with the query that answered it. If the question only makes sense together with them, such as
+"and in 2020?", it means the latest one with this change: everything else about it still applies,
+also what it counted, how it was filtered and which columns it returned. If the question makes
+sense on its own, ignore <earlier>."""
+
+
+def describe_question(
+    question: str,
+    clarification: Clarification | None = None,
+    earlier: Sequence[EarlierQuestion] = (),
+) -> str:
     text = block("question", question)
+    if earlier:
+        text = f"{FOLLOW_UP_NOTE}\n{block('earlier', _describe_earlier(earlier))}\n\n{text}"
     if clarification:
         text += "\n\nThe question was unclear, so its author was asked what is meant:\n" + block(
             "clarification", f"{clarification['question']}\nAnswer: {clarification['answer']}"
         )
     return text
+
+
+def _describe_earlier(earlier: Sequence[EarlierQuestion]) -> str:
+    parts = []
+    for number, asked in enumerate(earlier, 1):
+        lines = [f"Question {number}: {asked['question']}"]
+        if meant := asked["clarification"]:
+            lines.append(f"Asked back: {meant['question']} Answer: {meant['answer']}")
+        lines.append(f"Query {number}: {asked['sql'][:MAX_LENGTH]}")
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts)
 
 
 def value(data: Any) -> str:

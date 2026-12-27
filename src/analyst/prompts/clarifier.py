@@ -2,9 +2,16 @@
 
 from collections.abc import Sequence
 
+from analyst.agents.state import EarlierQuestion
 from analyst.databases.base import Table
 from analyst.databases.values import ValueMatch
-from analyst.prompts.blocks import DATA_NOTE, block, describe_schema, describe_values
+from analyst.prompts.blocks import (
+    DATA_NOTE,
+    block,
+    describe_question,
+    describe_schema,
+    describe_values,
+)
 
 SYSTEM = f"""\
 You decide whether a question about a database is clear enough to write one query for it.
@@ -30,8 +37,13 @@ If it is clear, leave "question" and "options" empty.
 {DATA_NOTE}"""
 
 
-def prompt(question: str, tables: Sequence[Table], values: Sequence[ValueMatch]) -> str:
+def prompt(
+    question: str,
+    tables: Sequence[Table],
+    values: Sequence[ValueMatch],
+    earlier: Sequence[EarlierQuestion] = (),
+) -> str:
     blocks = [block("schema", describe_schema(tables))]
     if values:
         blocks.append(block("values", describe_values(values)))
-    return "\n\n".join([*blocks, block("question", question)])
+    return "\n\n".join([*blocks, describe_question(question, earlier=earlier)])

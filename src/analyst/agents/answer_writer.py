@@ -49,7 +49,12 @@ async def write_answer(state: RunState, runtime: Runtime[RunContext]) -> RunStat
         try:
             reply = await context.model.ask(
                 answer_writer.SYSTEM,
-                answer_writer.prompt(state["question"], result, state.get("clarification")),
+                answer_writer.prompt(
+                    state["question"],
+                    result,
+                    state.get("clarification"),
+                    state.get("earlier", ()),
+                ),
                 Explanation,
                 context.sample,
             )

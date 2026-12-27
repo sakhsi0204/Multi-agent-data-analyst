@@ -50,7 +50,7 @@ async def link_schema(state: RunState, runtime: Runtime[RunContext]) -> RunState
     try:
         answer = await context.model.ask(
             schema_linker.SYSTEM,
-            schema_linker.prompt(question, tables, values),
+            schema_linker.prompt(question, tables, values, state.get("earlier", ())),
             Choice,
             context.sample,
         )

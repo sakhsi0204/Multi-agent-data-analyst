@@ -44,11 +44,23 @@ class Runner:
         self._tasks: set[asyncio.Task[None]] = set()
         self._queued: set[str] = set()
 
-    async def start(self, session_id: str, database_id: str, question: str) -> str:
+    async def start(
+        self,
+        session_id: str,
+        database_id: str,
+        question: str,
+        previous_run_id: str | None = None,
+    ) -> str:
         """Save a new run and return its ID. work() then answers it."""
         if await self.find_database(database_id, session_id) is None:
             raise ValueError("Unknown database")
-        return await self.store.create(session_id, database_id, question, self._model.model.name)
+        if previous_run_id is not None and not await self.store.can_be_followed(
+            previous_run_id, session_id, database_id
+        ):
+            raise ValueError("This run can't be followed up")
+        return await self.store.create(
+            session_id, database_id, question, self._model.model.name, previous_run_id
+        )
 
     async def find_database(self, database_id: str, session_id: str) -> Database | None:
         """A sample database, or an upload of this session."""
@@ -150,6 +162,8 @@ class Runner:
         saved = await self._graph.aget_state(config)
         if saved.created_at is None:
             start = {"question": run.question, "steps": 0, "failures": []}
+            if run.previous_run_id and (earlier := await self.store.earlier_questions(run)):
+                start["earlier"] = earlier
         elif saved.interrupts and "answer" in (run.clarification or {}):
             start = Command(resume=run.clarification["answer"])
         else:

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Request, UploadFile, status
 from pydantic import BaseModel, ConfigDict
 
 from analyst.api.errors import ApiError, documented
+from analyst.api.limits import CountUpload
 from analyst.api.session import CurrentSession, KeptSession
 from analyst.uploads.csv_import import BadCsv
 from analyst.uploads.store import MAX_FILE_BYTES, Upload
@@ -89,9 +90,11 @@ async def list_databases(request: Request, session: CurrentSession) -> DatabaseL
     "/upload",
     summary="Upload a CSV",
     status_code=status.HTTP_201_CREATED,
-    responses=documented("VALIDATION_FAILED", "TOO_LARGE"),
+    responses=documented("VALIDATION_FAILED", "TOO_LARGE", "RATE_LIMITED"),
 )
-async def upload(request: Request, file: UploadFile, session: KeptSession) -> UploadedInfo:
+async def upload(
+    request: Request, file: UploadFile, session: KeptSession, count: CountUpload
+) -> UploadedInfo:
     """At most 10 MB and 100 columns, UTF-8, with a header row. It is deleted after 24 hours."""
     if unknown := set(await request.form()) - {"file"}:
         raise ApiError(
@@ -100,6 +103,7 @@ async def upload(request: Request, file: UploadFile, session: KeptSession) -> Up
         )
     if file.size > MAX_FILE_BYTES:
         raise ApiError("TOO_LARGE", "The file is larger than 10 MB.")
+    count()  # an unusable file counts too: reading it is the expensive part
     with tempfile.NamedTemporaryFile(suffix=".csv") as copy:
         await asyncio.to_thread(shutil.copyfileobj, file.file, copy)
         copy.flush()

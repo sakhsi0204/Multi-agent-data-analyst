@@ -29,5 +29,13 @@ class Settings(BaseSettings):
 
     upload_dir: Path = Path("data/uploads")
 
+    # Per IP address
+    questions_per_minute: int = Field(default=5, ge=1)
+    questions_per_day: int = Field(default=40, ge=1)
+    uploads_per_hour: int = Field(default=5, ge=1)
+    # How many proxies stand in front of the app. With 0, X-Forwarded-For is ignored: a visitor
+    # who reaches the app directly could write any address there
+    trusted_proxies: int = Field(default=0, ge=0)
+
     # True where the site uses HTTPS: the session cookie is then never sent without it
     cookie_secure: bool = False

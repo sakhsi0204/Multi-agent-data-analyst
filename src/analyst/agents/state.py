@@ -26,6 +26,14 @@ class Clarification(TypedDict):
     answer: NotRequired[str]
 
 
+class EarlierQuestion(TypedDict):
+    """A question that the current one follows up on, and the query that answered it."""
+
+    question: str
+    clarification: Clarification | None
+    sql: str
+
+
 class LinkedSchema(TypedDict):
     """What the schema linker found for a question."""
 
@@ -37,6 +45,7 @@ class RunState(TypedDict, total=False):
     """Saved as a checkpoint after every step. Only plain values, so any version can read it."""
 
     question: str
+    earlier: NotRequired[list[EarlierQuestion]]  # oldest first; missing without a follow-up
     steps: int  # finished steps
     linked: LinkedSchema  # missing when there is no schema linker
     clarification: Clarification  # missing when the question is clear

@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Any
 
-from analyst.agents.state import Clarification
+from analyst.agents.state import Clarification, EarlierQuestion
 from analyst.databases.values import ValueMatch
 from analyst.prompts.blocks import (
     DATA_NOTE,
@@ -50,10 +50,11 @@ def prompt(
     result: dict[str, Any],
     values: Sequence[ValueMatch] = (),
     clarification: Clarification | None = None,
+    earlier: Sequence[EarlierQuestion] = (),
 ) -> str:
     return "\n\n".join(
         [
-            describe_question(question, clarification),
+            describe_question(question, clarification, earlier),
             *([block("values", describe_values(values))] if values else []),
             block("sql", result["written_sql"][:MAX_LENGTH]),
             block("result", describe_result(result, SHOWN_ROWS)),

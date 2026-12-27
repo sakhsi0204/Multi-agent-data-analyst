@@ -266,13 +266,13 @@ The query that runs is generated from the checked syntax tree, not from the mode
 - **Fewer model calls:** the schema linker passes schemas of up to 40 columns on whole, without a model call. A result of one row and at most 3 columns is answered from the values and the writer's one-line plan, and an empty result from the plan alone, also without a model call.
 - **Charts:** a line for a date or year with numbers; a bar for 2–30 categories with numbers; a table for everything else. The model only suggests two columns; code picks the type from the data. A chart may name only columns that are in the result, exactly once, and each category may occur only once; otherwise the table is shown.
 - **Answers:** at most 1,000 characters of plain text. If the model can't write one, the rows are still shown, with the number of rows and the writer's plan as the answer. The note that a result may be wrong is added by code, not by the model.
-- **Follow-ups:** the last 3 questions in the chain and their final SQL are used as context. The earlier run must be `done`, on the same database and in the same session.
+- **Follow-ups:** every agent that calls the model gets the last 3 questions of the conversation, with their clarifications and final SQL, but not their results. The earlier run must be `done`, less than 24 hours old, on the same database and in the same session. The context is saved with the new run, so it survives a restart. A question on a new topic is answered on its own.
 - **Finding values:** the different values of all text columns are kept in memory, so "Alameda" in a question is found together with its columns. Columns with more than 20,000 different values are left out. A name that isn't stored finds values spelled almost like it, if the first letter is right: "Batmann" finds "Batman". The same question always finds the same values.
 - **Truncated results:** a result cut at 1,000 rows or 5 MB is marked `truncated`, and the page says so.
 - **CSV files:** at most 10 MB (10 × 1024 × 1024 bytes) and 100 columns, UTF-8, with a header row and at least one more; commas, semicolons and tabs are recognised. The file becomes one table, named after the file. A row with more or fewer values than the header is refused with its line number, because guessing would shift values into the wrong column.
 - **CSV types:** a column is an integer or real only if every value in it is one; otherwise it is text. Numbers with leading zeros, such as postcodes, and whole numbers beyond 64 bits stay text, so no digit is lost. An empty cell is `NULL`.
 - **Finding values in an upload:** at most 100,000 different values are kept in memory per upload, and at most 5 uploads are held in memory at once.
-- **Feedback:** one verdict per run; sending another replaces it. A note has at most 500 characters.
+- **Feedback:** one verdict per run, only for a run that is `done`; sending another replaces it, including the note. A note has 1 to 500 characters.
 
 ### Runs and restarts
 
@@ -299,7 +299,8 @@ The query that runs is generated from the checked syntax tree, not from the mode
 
 - **Users:** there is no login. The first question or upload sets a random session cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on the live demo). It lasts 24 hours, and each further question or upload extends it.
 - **Who sees what:** sample databases and evaluation results are public. Uploads and runs belong to one session; for everyone else they return `NOT_FOUND`.
-- **Rate limits, per IP address:** 5 questions per minute, 40 questions per day and 5 uploads per hour. Over the limit the API returns 429 with `Retry-After`. Answers to clarifying questions don't count.
+- **Rate limits, per IP address:** 5 questions per minute, 40 questions per day and 5 uploads per hour. Each limit covers the last 60 seconds, 24 hours or hour, not a calendar period. Over the limit the API returns 429 with `Retry-After`. Answers to clarifying questions don't count, and neither do questions that are refused as invalid. An unusable CSV does count, because reading it is the expensive part. An IPv6 visitor is counted by their /64 network, since they can use any address in it.
+- **Visitor's address:** behind a proxy it is in `X-Forwarded-For`, but a visitor can write entries there too. Only entries added by our own proxies count, taken from the right; `TRUSTED_PROXIES` says how many there are. With 0, the header is ignored.
 - **Input:** every body is validated, unknown fields are rejected, and JSON bodies have at most 64 KB. A body that is too large is refused while it arrives, not after it has been stored. An uploaded file is stored under a generated name.
 - **Secrets** come only from environment variables. `.env` is never committed, and the Git history is scanned.
 - **Privacy:** Google may use free-tier prompts to improve its products. The upload form says so and asks visitors not to upload private data.
@@ -421,6 +422,8 @@ UPLOAD_DIR=data/uploads
 QUESTIONS_PER_MINUTE=5
 QUESTIONS_PER_DAY=40
 UPLOADS_PER_HOUR=5
+# Optional: how many proxies stand in front of the app; 0 ignores X-Forwarded-For
+TRUSTED_PROXIES=0
 # Optional: how many runs work at the same time
 MAX_ACTIVE_RUNS=3
 # Optional: true on the live demo, where the site uses HTTPS
@@ -495,6 +498,24 @@ The response is `201 Created` with the ID to use as `database_id`, and what was 
 
 A file that can't be used is refused with the reason, such as "Line 3 has 3 values, but the header has 2."
 
+### Follow up and give feedback
+
+```bash
+curl -c cookies.txt -b cookies.txt http://localhost:8000/api/v1/questions \
+  -H "Content-Type: application/json" \
+  -d '{"database_id": "formula_1", "question": "now only for 2008", "previous_run_id": "r_8f2c…"}'
+
+curl -b cookies.txt http://localhost:8000/api/v1/runs/r_8f2c…/feedback \
+  -H "Content-Type: application/json" -d '{"correct": false, "note": "One driver is missing"}'
+```
+
+Feedback returns `204 No Content`. To review the wrong answers:
+
+```bash
+docker compose exec postgres psql -U analyst app \
+  -c "SELECT created_at, question, note, final_sql FROM feedback WHERE NOT correct ORDER BY 1"
+```
+
 ### Ask from the command line
 
 ```bash
@@ -524,7 +545,8 @@ To deploy your own copy:
 
 1. **Neon:** create a project with PostgreSQL 18 and two databases, `app` and `demo`. Use the direct connection, not the pooled one. Set `DEMO_READER_PASSWORD` and run `docker/postgres/init.sql` with `psql` to create the read-only user, then run `load_demo.py` with `DEMO_ADMIN_URL` set to Neon.
 2. **Render:** choose **New > Blueprint** and the repository. It reads `render.yaml` and asks for `GEMINI_API_KEY`, `APP_DATABASE_URL` and `DEMO_DATABASE_URL`. `DEMO_ADMIN_URL` is never given to Render.
-3. Open the address Render shows.
+3. Set `TRUSTED_PROXIES` to the number of proxies in front of the app, and check it: a request with a made-up `X-Forwarded-For` must not get around the rate limit.
+4. Open the address Render shows.
 
 ### Monitoring
 
@@ -724,7 +746,7 @@ Work from top to bottom. A step is done when its "Done when" check passes. Every
 | 11 | Clarifier: pause and resume, restart recovery, setup E | A server killed while a run waits, and one killed while a run works, both finish the run after the restart; two answers sent together resume it once | ✅ Done: 702 tests in total. The durability tests start the real app as a process of its own and kill it, also during one agent after the other: the run still finishes, and no finished step is repeated. Of ten answers sent together, one counts. Asking the model and waiting for the user are two separate steps of the graph, because LangGraph starts a paused step again from its beginning. With the live model, the clarifier asked about 8 of 8 unclear questions and about none of 8 clear ones; these were written for a quick check and are not the clarifier set. One weakness: for "Who is the strongest hero?" it didn't offer the attribute "Strength", because that is a stored value and the schema shows only a few of them. On the 20 test questions it never asked, and setups D and E both got 14 right. Setup E needed a median of 4.5 model calls, above the target of 4 |
 | 12 | API: databases, schema, questions, runs, clarify, stream, session cookie, error format | Tests cover every status and error code so far; a reconnecting stream misses no event; another session gets `NOT_FOUND` | ✅ Done: 750 tests in total. Eight streams that hang up again and again while a run works each receive every event exactly once. A server killed in the middle of a stream is started again, and the stream continues with the next event. FastAPI now writes server-sent events itself, so sse-starlette isn't needed. An open stream kept the server from stopping, so the server now gives open connections 3 seconds; with a stream open, the Docker image restarted in 4 s and the run went on. FastAPI's own handler for unexpected errors passes their text on to the server log, which could show a question or an address, so a small handler of our own logs only the type and the place |
 | 13 | CSV upload, cleanup job, prompt-injection tests | A 10 MB CSV can be queried, a larger one is refused, a poisoned one runs nothing unsafe, and nothing older than 24 hours can be opened | ✅ Done: 922 tests in total. In the injection tests a fake model runs whatever SQL it finds in its data. 101 attacks hidden in CSV cells and 138 in a PostgreSQL table were all obeyed, and all were stopped before they reached a database. With the live model, a CSV with two hidden orders got a normal, correct answer; that is the model behaving well, not the protection. In the Docker image, a 10 MB file with 355,701 rows was imported in 1.5 s and answered correctly, and one 500 bytes larger was refused. A test found that an unclosed quote made the importer choose another delimiter and accept a broken file; now it is refused. Deliberate breakages showed that no test protected an old file that still belongs to an upload, so one was added |
-| 14 | Follow-up questions, feedback, rate limits | "Now only for 2020" uses the earlier question; a wrong answer is still in `feedback` after cleanup; the 6th question in a minute returns 429 | ⬜ To do |
+| 14 | Follow-up questions, feedback, rate limits | "Now only for 2020" uses the earlier question; a wrong answer is still in `feedback` after cleanup; the 6th question in a minute returns 429 | ✅ Done: 956 tests in total. With the live model, "Which 5 drivers won the most races?", "now only for 2008" and "and the constructors?" gave three right answers in a row, and a question on a new topic was answered on its own. The follow-up context is added only when there is one, so all other prompts, and with them the cached evaluation answers, stay the same. The earlier query is passed on without the row limit that the safety layer added: a writer that copied it would hide that a result was cut off. Render adds to `X-Forwarded-For` instead of replacing it, so its first entry can be made up. That is why the address is counted from the right. A test showed that an empty header put all visitors under one blank address, which is fixed. A question takes 4 to 5 model calls, so with 10 calls per minute the model's own limit is reached before a visitor's 5 questions |
 | 15 | Frontend: ask page with picker, live steps, clarification, table, chart switch, SQL history, upload and feedback | Every feature works in the browser against the Docker image, also on a phone-sized screen | ⬜ To do |
 | 16 | JSON logs with run IDs | One run can be followed in the logs by its ID, and its steps in `run_steps` match; no prompt or key appears in a log line | ⬜ To do |
 | 17 | Evaluation smoke test with recorded responses | It runs without an API key and fails when a prompt or the scorer is broken on purpose | ⬜ To do |

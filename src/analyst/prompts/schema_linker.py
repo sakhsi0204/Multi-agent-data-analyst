@@ -2,12 +2,14 @@
 
 from collections.abc import Sequence
 
+from analyst.agents.state import EarlierQuestion
 from analyst.databases.base import Table
 from analyst.databases.values import ValueMatch
 from analyst.prompts.blocks import (
     DATA_NOTE,
     block,
     describe_links,
+    describe_question,
     describe_values,
     quote_name,
     value,
@@ -31,12 +33,17 @@ Rules:
 - {DATA_NOTE}"""
 
 
-def prompt(question: str, tables: Sequence[Table], values: Sequence[ValueMatch]) -> str:
+def prompt(
+    question: str,
+    tables: Sequence[Table],
+    values: Sequence[ValueMatch],
+    earlier: Sequence[EarlierQuestion] = (),
+) -> str:
     schema = "\n\n".join(map(_describe_table, tables))
     blocks = [block("schema", schema)]
     if values:
         blocks.append(block("values", describe_values(values)))
-    return "\n\n".join([*blocks, block("question", question)])
+    return "\n\n".join([*blocks, describe_question(question, earlier=earlier)])
 
 
 def _describe_table(table: Table) -> str:

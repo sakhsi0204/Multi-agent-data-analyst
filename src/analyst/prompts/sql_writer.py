@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from analyst.agents.state import Clarification, Failure
+from analyst.agents.state import Clarification, EarlierQuestion, Failure
 from analyst.databases.base import Table
 from analyst.databases.values import ValueMatch
 from analyst.prompts.blocks import (
@@ -107,12 +107,13 @@ def prompt(
     failures: Sequence[Failure] = (),
     values: Sequence[ValueMatch] = (),
     clarification: Clarification | None = None,
+    earlier: Sequence[EarlierQuestion] = (),
 ) -> str:
     # The schema comes first: it stays the same between questions
     blocks = [block("schema", describe_schema(tables))]
     if values:
         blocks.append(block("values", describe_values(values)))
-    blocks.append(describe_question(question, clarification))
+    blocks.append(describe_question(question, clarification, earlier))
     if failures:
         attempts = (
             f"Attempt {number}: {failure['sql'][:MAX_LENGTH]}\n"

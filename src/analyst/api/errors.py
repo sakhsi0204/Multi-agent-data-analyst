@@ -21,10 +21,12 @@ CODES = {
     "NOT_FOUND": (404, "There is nothing here, or it is not yours."),
     "METHOD_NOT_ALLOWED": (405, "This address doesn't support this method."),
     "NOT_WAITING": (409, "This run isn't waiting for an answer."),
+    "NOT_FINISHED": (409, "Only an answered question can be marked as right or wrong."),
     "UPLOAD_GONE": (410, "The uploaded file is no longer available. Upload it again."),
     "TOO_LARGE": (413, "The request is too large."),
     "UNSAFE_SQL": (422, "The query broke a safety rule, so it was not run."),
     "NO_ANSWER": (422, "None of the queries for this question worked."),
+    "RATE_LIMITED": (429, "Too many requests from your address. Try again later."),
     "INTERNAL_ERROR": (500, "Something went wrong on our side."),
     "MODEL_UNAVAILABLE": (503, "The language model can't answer at the moment. Try again later."),
     "DATABASE_UNAVAILABLE": (503, "The database can't be reached. Try again in a moment."),
@@ -51,9 +53,15 @@ class Problem(BaseModel):
 class ApiError(Exception):
     """Ends a request with one of the codes. Extra fields are added to the body."""
 
-    def __init__(self, code: str, detail: str | None = None, **extra: Any) -> None:
+    def __init__(
+        self,
+        code: str,
+        detail: str | None = None,
+        headers: dict[str, str] | None = None,
+        **extra: Any,
+    ) -> None:
         super().__init__(code)
-        self.code, self.detail, self.extra = code, detail, extra
+        self.code, self.detail, self.headers, self.extra = code, detail, headers or {}, extra
 
 
 def problem(code: str, detail: str | None = None, **extra: Any) -> JSONResponse:
@@ -79,7 +87,9 @@ def documented(*codes: str) -> dict[int | str, dict[str, Any]]:
 def add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def api_error(request: Request, error: ApiError) -> JSONResponse:
-        return problem(error.code, error.detail, **error.extra)
+        response = problem(error.code, error.detail, **error.extra)
+        response.headers.update(error.headers)
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError) -> JSONResponse:

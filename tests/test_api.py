@@ -41,6 +41,9 @@ def app(empty_database, folder, monkeypatch):
     monkeypatch.setenv("APP_DATABASE_URL", empty_database)
     monkeypatch.setenv("DEMO_DATABASE_URL", "postgresql://unused@127.0.0.1:1/demo")
     monkeypatch.setenv("GEMINI_API_KEY", "unused")
+    # tests/test_limits.py is about the limits
+    monkeypatch.setenv("QUESTIONS_PER_MINUTE", "1000")
+    monkeypatch.setenv("UPLOADS_PER_HOUR", "1000")
     return scripted_app(folder, monkeypatch.setattr)
 
 
@@ -330,6 +333,7 @@ def test_the_docs_describe_every_endpoint(api) -> None:
         "/health", "/databases", "/databases/upload", "/databases/{database_id}/schema",
         "/questions",
         "/runs/{run_id}", "/runs/{run_id}/stream", "/runs/{run_id}/clarify",
+        "/runs/{run_id}/feedback",
     }  # fmt: skip
     assert "HTTPValidationError" not in json.dumps(paths)
 

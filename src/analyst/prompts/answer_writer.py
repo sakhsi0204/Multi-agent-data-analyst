@@ -1,8 +1,9 @@
 """The answer writer's prompt."""
 
+from collections.abc import Sequence
 from typing import Any
 
-from analyst.agents.state import Clarification
+from analyst.agents.state import Clarification, EarlierQuestion
 from analyst.prompts.blocks import DATA_NOTE, block, describe_question, describe_result
 
 SHOWN_ROWS = 50
@@ -27,11 +28,14 @@ You explain the result of a database query to the person who asked the question.
 
 
 def prompt(
-    question: str, result: dict[str, Any], clarification: Clarification | None = None
+    question: str,
+    result: dict[str, Any],
+    clarification: Clarification | None = None,
+    earlier: Sequence[EarlierQuestion] = (),
 ) -> str:
     return "\n\n".join(
         [
-            describe_question(question, clarification),
+            describe_question(question, clarification, earlier),
             block("result", describe_result(result, SHOWN_ROWS)),
         ]
     )

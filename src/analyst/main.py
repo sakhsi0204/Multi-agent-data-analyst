@@ -9,6 +9,7 @@ from fastapi import FastAPI
 
 from analyst.api import databases, health, runs
 from analyst.api.errors import ANY_ERROR, add_error_handlers
+from analyst.api.limits import DAY, HOUR, MINUTE, RateLimit
 from analyst.config import Settings
 from analyst.databases.postgres import create_reader_pool, sample_databases
 from analyst.llm.create import create_model_client
@@ -28,6 +29,10 @@ async def open_state(app: FastAPI, settings: Settings) -> AsyncIterator[None]:
     state.pool = create_pool(settings.app_database_url.get_secret_value())
     state.store, state.databases, state.runner = RunStore(state.pool), {}, None
     state.uploads = UploadStore(state.pool, settings.upload_dir)
+    state.question_limit = RateLimit(
+        (settings.questions_per_minute, MINUTE), (settings.questions_per_day, DAY)
+    )
+    state.upload_limit = RateLimit((settings.uploads_per_hour, HOUR))
     async with AsyncExitStack() as at_exit:
         await state.pool.open(wait=False)
         at_exit.push_async_callback(state.pool.close)

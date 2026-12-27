@@ -55,7 +55,7 @@ async def check_question(state: RunState, runtime: Runtime[RunContext]) -> RunSt
     try:
         answer = await context.model.ask(
             clarifier.SYSTEM,
-            clarifier.prompt(state["question"], tables, values),
+            clarifier.prompt(state["question"], tables, values, state.get("earlier", ())),
             Clarity,
             context.sample,
         )
